@@ -17,6 +17,7 @@ set "TEST_DATABASE_URL=%DBURL:/floor_mesh_tool=/floor_mesh_tool_test%"
 
 echo === backend (Jest + Supertest) ===
 pushd backend
+REM create_db.js reads DATABASE_URL; the tests read TEST_DATABASE_URL.
 set "DATABASE_URL=%TEST_DATABASE_URL%"
 call node scripts\create_db.js >nul
 call npm test
