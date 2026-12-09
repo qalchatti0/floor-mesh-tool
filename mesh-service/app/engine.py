@@ -46,7 +46,7 @@ from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.1"
+ENGINE_VERSION = "grid-bend-1.2"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
@@ -58,6 +58,10 @@ RELAXED_MIN_ANGLE = 10.0   # last pass only: a column or wall end may take a nod
 RELAXED_MAX_ANGLE = 175.0
 MIN_ANGLE_TARGET = 30.0  # M2 target band, measured on the output (hand mesh: 30.2 to 151.2)
 MAX_ANGLE_TARGET = 150.0
+SMOOTH_SWEEPS = 10       # quality smoothing: at most this many sweeps ...
+SMOOTH_MIN_GAIN = 0.1    # ... or until no node improves its worst corner by more than this (deg)
+SMOOTH_ACTIVE_W = 60.0   # only nodes touching a cell with a corner outside 30-150 deg (and their neighbours) are smoothed
+BOUNDARY_TOL = 0.01      # a node this close to the slab edge is "on the boundary" and may only slide along it
 CONVEX_SIN = 1e-3        # a corner whose sin(angle) is below this counts as straight (180 deg), i.e. NOT convex
 
 # Priority of a forced coordinate when choosing which one a grid line sits on.
@@ -77,6 +81,7 @@ class Params:
     wall_snap_tol: float = 40.0    # walls and beams: kept on their own line unless closer than this (in)
     min_keep_fraction: float = 0.5 # a cell is kept if this share of it lies on the slab
     min_node_spacing: float = 6.0  # M3 / P3D H5 - no two mesh nodes closer than this (in)
+    smooth: bool = True            # local repair: quality smoothing of free nodes + retry of lost features
     line_edits: list = field(default_factory=list)   # [{axis:'X'|'Y', coordinate, edit_type:'ADD'|'REMOVE'}]
     exclude_sections: list = field(default_factory=list)
     # frames that are not real columns (recorder elements) - never mesh constraints
@@ -205,6 +210,46 @@ def quad_quality(q):
     return min(angles), max(edges) / max(min(edges), 1e-9), convex, max(angles)
 
 
+def _cell_dev(p0, p1, p2, p3):
+    """
+    How far the worst corner of one quad is from square, max(max angle - 90, 90 - min angle);
+    180 for a folded, inverted or non-convex quad. Same convexity test as quad_quality,
+    without building lists - the smoother calls this tens of thousands of times.
+    """
+    worst = 0.0
+    sgn = 0
+    pts = (p0, p1, p2, p3)
+    for k in range(4):
+        a, b, c = pts[k - 1], pts[k], pts[(k + 1) % 4]
+        v1x, v1y = a[0] - b[0], a[1] - b[1]
+        v2x, v2y = c[0] - b[0], c[1] - b[1]
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        if l1 < 1e-9 or l2 < 1e-9:
+            return 180.0
+        cross = (-v1x * v2y + v1y * v2x) / (l1 * l2)
+        if cross > CONVEX_SIN:
+            if sgn < 0:
+                return 180.0
+            sgn = 1
+        elif cross < -CONVEX_SIN:
+            if sgn > 0:
+                return 180.0
+            sgn = -1
+        else:
+            return 180.0
+        ang = math.degrees(math.acos(max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (l1 * l2)))))
+        dev = ang - 90.0 if ang > 90.0 else 90.0 - ang
+        if dev > worst:
+            worst = dev
+    return worst
+
+
+def cells_area_of(node, c):
+    ci, cj = c
+    return abs(signed_area([node[(ci, cj)], node[(ci + 1, cj)], node[(ci + 1, cj + 1)], node[(ci, cj + 1)]]))
+
+
 def axis_edges(poly_xy):
     """Axis-aligned edges of a polygon: [(x1,y1,x2,y2), ...]."""
     out = []
@@ -292,6 +337,7 @@ class Grid:
         self.final_pass = False
         self.edge_columns: list = []
         self.min_spacing = 0.0          # M3: set by mesh_floor from Params.min_node_spacing
+        self.lost_ctx: dict = {}        # lost feature -> what retry_lost needs to try it again
 
     def _cell_state(self, ci, cj):
         """(folded?, signed area, min angle, max angle) of one cell as it stands now."""
@@ -410,12 +456,12 @@ class Grid:
         self.owner[nd] = name
         return nd
 
-    def _near(self, x, y, radius, fix_i=None, fix_j=None):
+    def _near(self, x, y, radius, fix_i=None, fix_j=None, span=2):
         """Candidate nodes around (x, y), nearest first (by un-moved grid position)."""
         i0 = nearest_index(self.xs, x)
         j0 = nearest_index(self.ys, y)
-        irange = [fix_i] if fix_i is not None else range(max(0, i0 - 2), min(self.nx, i0 + 3))
-        jrange = [fix_j] if fix_j is not None else range(max(0, j0 - 2), min(self.ny, j0 + 3))
+        irange = [fix_i] if fix_i is not None else range(max(0, i0 - span), min(self.nx, i0 + span + 1))
+        jrange = [fix_j] if fix_j is not None else range(max(0, j0 - span), min(self.ny, j0 + span + 1))
         cand = []
         for i in irange:
             for j in jrange:
@@ -477,6 +523,7 @@ class Grid:
             if self._claim(m["x"], m["y"], m["name"], self._near(m["x"], m["y"], radius, m["i"], m["j"]), must=True) is None:
                 hint = "Y" if m["i"] is not None and m["j"] is None else "X" if m["j"] is not None and m["i"] is None else "XY"
                 lost.append((m["x"], m["y"], m["name"], "no free grid node near this wall/beam line end", hint))
+                self.lost_ctx[(m["x"], m["y"], m["name"])] = ("end", m["i"], m["j"], False, 0.0)
 
         for c in cols:
             name = f"COLUMN {c['uid']}"
@@ -499,7 +546,88 @@ class Grid:
                     j0 = nearest_index(self.ys, c["y"])
                     hint = "X" if abs(self.xs[i0] - c["x"]) >= abs(self.ys[j0] - c["y"]) else "Y"
                 lost.append((c["x"], c["y"], name, "no free grid node near this column", hint))
+                self.lost_ctx[(c["x"], c["y"], name)] = ("col", None, None, avoid, edge[0] if edge else 0.0)
         return lost
+
+    def retry_lost(self, lost, radius, keep=None, boundary=None, span=3, area_target=None):
+        """
+        Second chance for a column or wall end that no pass could place: look
+        further (the caller passes 2x the normal radius, and the index window
+        is one wider). Same rules as the first try - the angle band, the node
+        spacing, the locks - so nothing is let through that a normal claim
+        would refuse, except the last-pass relaxed band that columns and wall
+        ends always had.
+        OUT: (still lost [...], True when something was claimed)
+        """
+        still = []
+        got_any = False
+        for item in lost:
+            x, y, name = item[0], item[1], item[2]
+            ctx = self.lost_ctx.get((x, y, name))
+            if ctx is None:                      # a wall line with no grid line: a node cannot fix it
+                still.append(item)
+                continue
+            kind, i, j, avoid, edge_d = ctx
+            cand = self._near(x, y, radius, i, j, span)
+            got = self._claim(x, y, name, cand, avoid_ring=avoid, must=True)
+            if got is None and avoid and self.final_pass:
+                got = self._claim(x, y, name, cand, must=True)
+                if got is not None:
+                    self.edge_columns.append((name, edge_d))
+            if got is None and keep is not None:
+                got = self._claim_by_repair(x, y, name, cand, keep, boundary, avoid_ring=avoid, area_target=area_target)
+            if got is None:
+                still.append(item)
+            else:
+                got_any = True
+        return still, got_any
+
+    def _claim_by_repair(self, x, y, name, candidates, keep, boundary, avoid_ring=False, area_target=None):
+        """
+        Last resort for a lost feature: put it on the nearest free node even though the
+        move alone would break the angle band, then smooth the nodes around it. It stays
+        only if every corner around the node ends up inside the hard band (20-165 deg),
+        nothing folds and the node spacing holds; otherwise everything is put back.
+        """
+        for nd in candidates:
+            if nd in self.owner or (avoid_ring and nd in self.ring):
+                continue
+            if nd in self.x_locked and abs(self.node[nd][0] - x) > NODE_TOL:
+                continue
+            if nd in self.y_locked and abs(self.node[nd][1] - y) > NODE_TOL:
+                continue
+            i, j = nd
+            cells = [(ci, cj) for ci, cj in ((i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j))
+                     if 0 <= ci < self.nx - 1 and 0 <= cj < self.ny - 1]
+            near = {(ci + a, cj + b) for ci, cj in cells for a in (0, 1) for b in (0, 1)}
+            near.discard(nd)
+            if any(math.hypot(self.node[o][0] - x, self.node[o][1] - y) < max(self.min_spacing, NODE_TOL * 2) for o in near):
+                continue
+            saved = dict(self.node)
+            self.node[nd] = [x, y]
+            self.owner[nd] = name
+            area = {(ci, cj): self._cell_state(ci, cj) for ci, cj in cells}
+            if any(st[0] for st in area.values()):
+                self._restore(saved, nd)
+                continue
+            ring = {(i + a, j + b) for a in range(-2, 3) for b in range(-2, 3)} - {nd}
+            self.smooth(keep, boundary, only=ring, area_target=area_target, skip_edge=True)
+            ok = True
+            for c in cells:
+                bad, _, mn, mx = self._cell_state(*c)
+                if bad or (c in keep and (mn < MIN_ANGLE_HARD or mx > MAX_ANGLE_HARD)):
+                    ok = False
+                    break
+            if ok:
+                return nd
+            self._restore(saved, nd)
+        return None
+
+    def _restore(self, saved, nd):
+        """Undo a tentative claim in place (mesh_floor holds references to node and owner)."""
+        self.node.clear()
+        self.node.update(saved)
+        self.owner.pop(nd, None)
 
     def assign_inner_ends(self, chains, radius):
         """Optional: bend the nearest free node on the chain line onto an interior end."""
@@ -553,6 +681,155 @@ class Grid:
                     m = ch["members"][0]
                     warnings.append({"kind": m["kind"], "uid": m["uid"],
                                      "reason": "straightening this wall/beam line would fold an element - left bent"})
+
+    # ------------------------------------------------------------------
+    # quality smoothing of free nodes
+    # ------------------------------------------------------------------
+    def smooth(self, keep, boundary=None, sweeps=SMOOTH_SWEEPS, min_gain=SMOOTH_MIN_GAIN, only=None, area_target=None, skip_edge=False):
+        """
+        Local repair: nudge FREE nodes so the worst corner around each one gets
+        closer to square. Topology never changes.
+
+        keep      the cells that will become elements (only their corners count)
+        boundary  the slab edge (shapely line), or None before it is known. A node
+                  within BOUNDARY_TOL of it may only slide ALONG it.
+        only      optional set of nodes: start from those instead of every bad node
+        skip_edge  leave nodes on the edge of the kept region alone (before the slab-edge
+                  projection: they are about to be moved onto the edge anyway)
+        area_target  the slab area. A node on the edge of the kept region (it can change the
+                  mesh area) only moves if the mesh area does not get further from this.
+
+        Which nodes move: not an owner (columns, wall ends, slab corners never
+        move); a node in x_locked keeps its x (it slides along a vertical wall
+        line), one in y_locked keeps its y, both -> fixed.
+
+        Objective per node: w = the worst corner in its kept cells,
+        max(max angle - 90, 90 - min angle). Candidates: the Laplacian point (area-weighted
+        mean of the centres of the other three corners of each touching cell) and
+        8 compass steps of 0.25 x the shortest incident edge, halved up to 3 times.
+        The best candidate is taken only if it strictly lowers w AND _move_ok
+        (angle band, folds, node spacing) passes.
+
+        Only nodes touching a kept cell outside the 30-150 deg band are visited at
+        first; a moved node wakes its neighbours for the next sweep (they are
+        skipped again if they are inside the band). That keeps the cost proportional to the bad spots.
+        OUT: number of accepted moves
+        """
+        cells_of: dict = {}
+        for (ci, cj) in sorted(keep):
+            for nd in ((ci, cj), (ci + 1, cj), (ci + 1, cj + 1), (ci, cj + 1)):
+                cells_of.setdefault(nd, []).append((ci, cj))
+
+        node = self.node
+
+        def w_of(nd):
+            w = 0.0
+            for ci, cj in cells_of[nd]:
+                v = _cell_dev(node[(ci, cj)], node[(ci + 1, cj)], node[(ci + 1, cj + 1)], node[(ci, cj + 1)])
+                if v > w:
+                    w = v
+            return w
+
+        def cells_area(nd):
+            return sum(signed_area([node[(ci, cj)], node[(ci + 1, cj)], node[(ci + 1, cj + 1)], node[(ci, cj + 1)]])
+                       for ci, cj in cells_of[nd])
+
+        mesh_area = sum(cells_area_of(node, c) for c in keep) if area_target is not None else 0.0
+
+        def around(nd):
+            i, j = nd
+            return [(i + a, j + b) for a in (-1, 0, 1) for b in (-1, 0, 1) if (a or b) and (i + a, j + b) in cells_of]
+
+        active = {nd for nd in (cells_of if only is None else only) if nd in cells_of and w_of(nd) > SMOOTH_ACTIVE_W}
+        moves = 0
+        for _ in range(sweeps):
+            gain_max = 0.0
+            nxt = set()
+            for nd in sorted(active):
+                if nd in self.owner or (nd in self.x_locked and nd in self.y_locked):
+                    continue
+                if skip_edge and len(cells_of[nd]) < 4:
+                    continue
+                w0 = w_of(nd)
+                if w0 <= SMOOTH_ACTIVE_W:          # inside 30-150 deg: good enough, leave it
+                    continue
+                cand = self._smooth_candidates(nd, cells_of[nd], boundary)
+                edge_node = area_target is not None and (len(cells_of[nd]) < 4 or (
+                    boundary is not None and boundary.distance(Point(*self.node[nd])) <= BOUNDARY_TOL))
+                a0 = cells_area(nd) if edge_node else 0.0
+                scored = []
+                for k, (x, y) in enumerate(cand):
+                    old = self.node[nd]
+                    self.node[nd] = [x, y]
+                    scored.append((w_of(nd), k, x, y, cells_area(nd) - a0 if edge_node else 0.0))
+                    self.node[nd] = old
+                scored.sort()
+                for w1, _, x, y, da in scored:
+                    if w1 >= w0 - 1e-9:
+                        break
+                    if edge_node and abs(mesh_area + da - area_target) > abs(mesh_area - area_target) + 1e-9:
+                        continue
+                    if self._move_ok(nd, x, y, True):
+                        self.node[nd] = [x, y]
+                        mesh_area += da
+                        moves += 1
+                        gain_max = max(gain_max, w0 - w1)
+                        nxt.add(nd)
+                        nxt.update(around(nd))
+                        break
+            if gain_max <= min_gain:
+                break
+            active = nxt
+        return moves
+
+    def _smooth_candidates(self, nd, cells, boundary):
+        x0, y0 = self.node[nd]
+        i, j = nd
+        # shortest edge from nd to a grid neighbour that shares a kept cell
+        nbrs = set()
+        for ci, cj in cells:
+            for a in ((ci, cj), (ci + 1, cj), (ci + 1, cj + 1), (ci, cj + 1)):
+                if a != nd and (abs(a[0] - i) + abs(a[1] - j)) == 1:
+                    nbrs.add(a)
+        if not nbrs:
+            return []
+        shortest = min(math.hypot(self.node[a][0] - x0, self.node[a][1] - y0) for a in nbrs)
+        raw = []
+        # Laplacian: area-weighted mean of the centres of the other three corners of each cell
+        sx = sy = sw = 0.0
+        for ci, cj in cells:
+            q = [self.node[(ci, cj)], self.node[(ci + 1, cj)], self.node[(ci + 1, cj + 1)], self.node[(ci, cj + 1)]]
+            area = abs(signed_area(q)) or 1e-9
+            others = [(ci + a, cj + b) for a in (0, 1) for b in (0, 1) if (ci + a, cj + b) != nd]
+            sx += area * sum(self.node[o][0] for o in others) / 3.0
+            sy += area * sum(self.node[o][1] for o in others) / 3.0
+            sw += area
+        if sw > 0:
+            raw.append((sx / sw, sy / sw))
+        r = math.sqrt(0.5)
+        for k in range(4):
+            step = 0.25 * shortest / (2 ** k)
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (r, r), (r, -r), (-r, r), (-r, -r)):
+                raw.append((x0 + dx * step, y0 + dy * step))
+        on_edge = boundary is not None and boundary.distance(Point(x0, y0)) <= BOUNDARY_TOL
+        out = []
+        for x, y in raw:
+            if on_edge:
+                q = boundary.interpolate(boundary.project(Point(x, y)))
+                x, y = q.x, q.y
+            if nd in self.x_locked:
+                if abs(x - x0) > NODE_TOL and not on_edge:
+                    x = x0
+                elif abs(x - x0) > NODE_TOL:
+                    continue
+            if nd in self.y_locked:
+                if abs(y - y0) > NODE_TOL and not on_edge:
+                    y = y0
+                elif abs(y - y0) > NODE_TOL:
+                    continue
+            if math.hypot(x - x0, y - y0) > 1e-6:
+                out.append((x, y))
+        return out
 
     def assign_corners(self, boundary_edges):
         """Slab corners: nearest node only, never a new line. Best effort."""
@@ -691,32 +968,52 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
                 if abs(d) < gap:
                     v = arr[k] + (gap if d >= 0 else -gap)
                 extra.append((v, PRI_EDIT, gap / 2))
+    node, pinned = grid.node, grid.owner
+    x_locked, y_locked = grid.x_locked, grid.y_locked
+    nx, ny = len(xs), len(ys)
+    radius = max(s, sw) * 1.5
+
+    def quad_of(i, j):
+        return [tuple(node[(i, j)]), tuple(node[(i + 1, j)]), tuple(node[(i + 1, j + 1)]), tuple(node[(i, j + 1)])]
+
+    def clip():
+        """5. CLIP: the cells that lie on the slab, judged on the nodes as they stand now."""
+        kept = set()
+        for i in range(nx - 1):
+            for j in range(ny - 1):
+                q = Polygon(quad_of(i, j))
+                if q.area <= 0 or not q.is_valid:
+                    q = Polygon([(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])])
+                if not domain_prep.intersects(q):
+                    continue
+                if domain_prep.contains(q) or domain.intersection(q).area >= p.min_keep_fraction * q.area:
+                    kept.add((i, j))
+        return kept
+
+    grid.lock_chains(chains, warnings)
+    grid.assign_inner_ends(chains, radius=radius)
+    grid.assign_corners(boundary_edges)
+
+    # ---------------- 5. CLIP, then local repair ----------------
+    keep = clip()
+    if p.smooth:
+        grid.smooth(keep, domain_boundary, area_target=domain.area, skip_edge=True)
+        if lost:
+            # a column or wall end that no pass could place gets a second try, further out,
+            # now that the neighbouring corners have been eased
+            lost, claimed = grid.retry_lost(lost, radius * 2.0, keep, domain_boundary, area_target=domain.area)
+            if claimed:
+                seen = {(w["kind"], w["uid"], w["reason"]) for w in warnings}
+                extra: list = []
+                grid.lock_chains(chains, extra)
+                warnings += [w for w in extra if (w["kind"], w["uid"], w["reason"]) not in seen]
+                keep = clip()
+                grid.smooth(keep, domain_boundary, area_target=domain.area, skip_edge=True)
     for x, y, what, why, _ in lost:
         warnings.append({"kind": "SNAP", "uid": what, "reason": why})
     for what, d in grid.edge_columns:
         warnings.append({"kind": "SNAP", "uid": what,
                          "reason": f"placed on the outer edge of the mesh; the slab edge {d:.0f} in beyond it is not modelled"})
-    grid.lock_chains(chains, warnings)
-    grid.assign_inner_ends(chains, radius=max(s, sw) * 1.5)
-    grid.assign_corners(boundary_edges)
-    node, pinned = grid.node, grid.owner
-    x_locked, y_locked = grid.x_locked, grid.y_locked
-    nx, ny = len(xs), len(ys)
-
-    # ---------------- 5. CLIP ----------------
-    def quad_of(i, j):
-        return [tuple(node[(i, j)]), tuple(node[(i + 1, j)]), tuple(node[(i + 1, j + 1)]), tuple(node[(i, j + 1)])]
-
-    keep = set()
-    for i in range(nx - 1):
-        for j in range(ny - 1):
-            q = Polygon(quad_of(i, j))
-            if q.area <= 0 or not q.is_valid:
-                q = Polygon([(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])])
-            if not domain_prep.intersects(q):
-                continue
-            if domain_prep.contains(q) or domain.intersection(q).area >= p.min_keep_fraction * q.area:
-                keep.add((i, j))
 
     # Boundary nodes of the kept region that are free to move get pulled onto the
     # slab edge, so a curved or sloped edge comes out as a chain of short straight
@@ -741,6 +1038,8 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
             nyp = y
         if grid._move_ok(nd, nxp, nyp):
             node[nd] = [nxp, nyp]
+    if p.smooth:
+        grid.smooth(keep, domain_boundary, area_target=domain.area)
 
     result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)

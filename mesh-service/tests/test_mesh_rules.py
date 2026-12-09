@@ -128,16 +128,11 @@ def measure(r, check):
     }[check]
 
 
-# (floor, rule) -> why it fails today, measured 2026-12-08 with engine grid-bend-1.1
+# (floor, rule) -> why it fails today, measured 2026-12-08 with engine grid-bend-1.2 (smoothing + lost-feature retry;
+# on 1.1 this list also held p01 columns_on_node, l00/l02/l03 max_angle, l03/l05_t3 area_error - all now pass)
 KNOWN = {
-    ("p01", "columns_on_node"): "2 columns not on a node (no free node survives the angle band)",
     ("p01", "segments_on_edges"): "2 walls not on mesh edges (same on grid-bend-1.0, not caused by the angle rules)",
-    ("p04", "segments_on_edges"): "7 walls not on mesh edges (same on grid-bend-1.0, not caused by the angle rules)",
-    ("l00", "max_angle"): "largest angle 171.5 deg (limit 165); the 165 deg candidate loses a column, which is worse",
-    ("l02", "max_angle"): "largest angle 165.6 deg (limit 165)",
-    ("l03", "max_angle"): "largest angle 173.2 deg (limit 165)",
-    ("l03", "area_error"): "area error -1.85% (limit 1.5%): perimeter columns 16-79 in in from the slab edge sit on the outer ring",
-    ("l05_t3", "area_error"): "area error +1.76% (limit 1.5%)",
+    ("p04", "segments_on_edges"): "3 walls not on mesh edges (7 on grid-bend-1.1; not caused by the angle rules)",
 }
 
 
@@ -185,9 +180,7 @@ def hand_share(story):
     return inside / n
 
 
-HAND_KNOWN = {
-    "l05_t1t2": "tool share 0.889 (13 of 117 elements outside 30-150 deg)",
-}
+HAND_KNOWN = {}
 
 
 @pytest.mark.parametrize("story", [
@@ -223,3 +216,89 @@ def test_suggestions_are_returned_but_never_applied():
     meshed = {c["uid"] for c in f["plan_columns"] if c["section"] != "DriftRecorder"}
     assert perimeter <= meshed
     assert r["metrics"]["columns_total"] == len(meshed)
+
+
+# ---------------------------------------------------------------- quality smoothing (grid-bend-1.2)
+def _smooth_setup(xs=(0, 100, 200, 300), ys=(0, 100, 200), free=((1, 1),)):
+    """A 3 x 2 block of kept cells; every node is owned (fixed) except the ones in `free`."""
+    from shapely.geometry import Polygon
+    g = make_grid(list(xs), list(ys))
+    for nd in g.node:
+        if nd not in free:
+            g.owner[nd] = "fixed"
+    keep = {(i, j) for i in range(len(xs) - 1) for j in range(len(ys) - 1)}
+    boundary = Polygon([(xs[0], ys[0]), (xs[-1], ys[0]), (xs[-1], ys[-1]), (xs[0], ys[-1])]).boundary
+    return g, keep, boundary
+
+
+def _worst(g, keep, nd):
+    """Worst corner (deviation from 90 deg) in the kept cells around nd."""
+    i, j = nd
+    w = 0.0
+    for c in ((i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)):
+        if c in keep:
+            _, _, mn, mx = g._cell_state(*c)
+            w = max(w, mx - 90.0, 90.0 - mn)
+    return w
+
+
+def test_smoothing_lowers_the_worst_corner_of_a_skewed_free_node():
+    g, keep, bd = _smooth_setup()
+    g.node[(1, 1)] = [60, 60]                      # cell (0,0) has a 157 deg corner here
+    before = _worst(g, keep, (1, 1))
+    assert before > 60
+    assert g.smooth(keep, bd) >= 1
+    after = _worst(g, keep, (1, 1))
+    assert after < before - 5
+    assert g._move_ok((1, 1), *g.node[(1, 1)])      # the result is still inside the hard band
+
+
+def test_smoothing_never_moves_an_owned_node():
+    g, keep, bd = _smooth_setup(free=((1, 1), (2, 1)))
+    g.node[(1, 1)] = [60, 60]
+    g.node[(2, 1)] = [240, 150]
+    g.owner[(1, 1)] = "COLUMN 1"                   # a column sits on the skewed node
+    before = {nd: list(v) for nd, v in g.node.items()}
+    g.smooth(keep, bd)
+    for nd in g.owner:
+        assert g.node[nd] == before[nd], nd
+    assert g.node[(2, 1)] != before[(2, 1)]         # the free one did move
+
+
+def test_smoothing_keeps_a_boundary_node_on_the_slab_edge():
+    g, keep, bd = _smooth_setup(ys=(0, 40, 80), free=((1, 0),))
+    g.node[(1, 0)] = [20, 0]
+    g.node[(1, 1)] = [130, 40]                     # the corner at the edge node is 160 deg in one cell, 17 deg in the other
+    from shapely.geometry import Point
+    before = _worst(g, keep, (1, 0))
+    assert before > 60
+    g.smooth(keep, bd)
+    x, y = g.node[(1, 0)]
+    assert bd.distance(Point(x, y)) < 0.01
+    assert x > 100                                  # it did slide along the bottom edge
+    assert _worst(g, keep, (1, 0)) < before - 5
+
+
+def test_smoothing_keeps_the_x_of_an_x_locked_node():
+    g, keep, bd = _smooth_setup()
+    g.node[(1, 1)] = [60, 60]
+    g.x_locked[(1, 1)] = 1                         # on a vertical wall line
+    before = _worst(g, keep, (1, 1))
+    g.smooth(keep, bd)
+    assert g.node[(1, 1)][0] == 60
+    assert g.node[(1, 1)][1] != 60                  # it slid along the line
+    assert _worst(g, keep, (1, 1)) < before
+
+
+def test_smoothing_leaves_a_fully_locked_node_alone():
+    g, keep, bd = _smooth_setup()
+    g.node[(1, 1)] = [60, 60]
+    g.x_locked[(1, 1)] = 1
+    g.y_locked[(1, 1)] = 1
+    assert g.smooth(keep, bd) == 0
+    assert g.node[(1, 1)] == [60, 60]
+
+
+def test_smooth_can_be_switched_off(rect_floor):
+    r = mesh_floor(rect_floor, Params(target_size=300, snap_tol=100, wall_snap_tol=20, smooth=False))
+    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.2"

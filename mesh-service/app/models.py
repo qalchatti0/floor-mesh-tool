@@ -67,6 +67,7 @@ class MeshParams(BaseModel):
     wall_snap_tol: float = Field(40.0, ge=0)
     min_node_spacing: float = Field(6.0, ge=0)
     min_keep_fraction: float = Field(0.5, gt=0, le=1)
+    smooth: bool = True
     line_edits: list[LineEdit] = []
     exclude_sections: list[str] = []
     exclude_column_sections: list[str] = ["DriftRecorder"]

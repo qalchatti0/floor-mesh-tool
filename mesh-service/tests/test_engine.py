@@ -156,14 +156,14 @@ def test_against_the_hand_made_p3d_floors():
     """
     Acceptance against 218243_20260915_Model_P3D Main_QA (P03 to L06 (T3)).
     Fed the SAME column set the engineer kept, the engine must land within
-    3.4x the hand-made element count on every floor, and 2.1x in total (was 1.7x / 1.5x).
+    2.0x the hand-made element count on every floor, and 1.6x in total.
     Measured 2026-10-16: 2,502 against 1,759 (+42%); worst floor L01, 295 vs 183.
     Re-measured 2026-12-08 on grid-bend-1.1: 3,459 against 1,759 (+97%); worst floor L01, 585 vs 183.
-    The count went up because the hard angle band (M2, 20-165 deg) refuses bends that
-    used to be accepted, so more lines are needed. The tuner lets element count win
-    once no more than 5% of elements are outside 30-150 deg (tune.BAND_SHARE).
-    Open: the bent global grid cannot end a line inside the floor, as the hand mesh
-    does; that is what still separates the two counts.
+    Re-measured 2026-12-08 on grid-bend-1.2 (quality smoothing + lost-feature retry): 2,743 against
+    1,759 (+56%); worst floor L00, 446 vs 234 (1.91x). Large-h candidates used to be refused for a
+    few local defects (a lost column, one 168 deg corner); smoothing and the retry remove most of them.
+    Open: a few columns about 50 in apart still need a line of their own, and the bent global grid
+    cannot end a line inside the floor as the hand mesh does; that is what still separates the counts.
     """
     from app.tune import auto_tune
     total_e = total_t = 0
@@ -173,7 +173,7 @@ def test_against_the_hand_made_p3d_floors():
         g["plan_columns"] = t["plan_columns"]
         r = auto_tune(g)
         n = r["metrics"]["element_count"]
-        assert n <= 3.4 * len(t["shells"]), f"{st}: {n} elements vs {len(t['shells'])} hand-made"
+        assert n <= 2.0 * len(t["shells"]), f"{st}: {n} elements vs {len(t['shells'])} hand-made"
         total_e += n
         total_t += len(t["shells"])
-    assert total_e <= 2.1 * total_t
+    assert total_e <= 1.6 * total_t
