@@ -128,12 +128,9 @@ def measure(r, check):
     }[check]
 
 
-# (floor, rule) -> why it fails today, measured 2026-12-08 with engine grid-bend-1.3 (conflict-aware lines + joined wall-end columns, auto_tune tries both placements; same two on 1.2;
-# on 1.1 this list also held p01 columns_on_node, l00/l02/l03 max_angle, l03/l05_t3 area_error - all now pass)
-KNOWN = {
-    ("p01", "segments_on_edges"): "2 walls not on mesh edges (same on grid-bend-1.0 and 1.2, not caused by the angle rules)",
-    ("p04", "segments_on_edges"): "3 walls not on mesh edges (7 on grid-bend-1.1; 7 again when only the conflict-aware placement is allowed, 3 with the plain one that auto_tune then picks)",
-}
+# (floor, rule) -> why it fails today. Empty since grid-bend-1.4: the last two (p01 and p04 segments_on_edges) are fixed -
+# see test_wall_beside_a_column_..., test_walls_whose_ends_miss_... and test_wall_along_an_opening_edge_... below.
+KNOWN = {}
 
 
 def _cases():
@@ -301,4 +298,79 @@ def test_smoothing_leaves_a_fully_locked_node_alone():
 
 def test_smooth_can_be_switched_off(rect_floor):
     r = mesh_floor(rect_floor, Params(target_size=300, snap_tol=100, wall_snap_tol=20, smooth=False))
-    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.3"
+    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.4"
+
+
+# ---------------------------------------------------------------- walls on mesh edges (grid-bend-1.4)
+def _rect(w=1200.0, h=800.0, cols=(), segs=()):
+    return {
+        "story_label": "TEST",
+        "points": [{"uid": "1", "x": 0, "y": 0}, {"uid": "2", "x": w, "y": 0},
+                   {"uid": "3", "x": w, "y": h}, {"uid": "4", "x": 0, "y": h}],
+        "shells": [{"uid": "S1", "vertices": ["1", "2", "3", "4"], "section": "SLAB_A"}],
+        "plan_columns": [{"uid": f"C{k}", "x": x, "y": y, "section": "COL"} for k, (x, y) in enumerate(cols)],
+        "plan_segments": [{"uid": f"W{k}", "kind": "WALL", "x1": a, "y1": b, "x2": c, "y2": d}
+                          for k, (a, b, c, d) in enumerate(segs)],
+    }
+
+
+def _has_node(r, x, y, tol=0.01):
+    return any(abs(n["x"] - x) <= tol and abs(n["y"] - y) <= tol for n in r["nodes"])
+
+
+def test_wall_beside_a_column_stays_on_its_line_and_the_column_gets_its_own_node():
+    """M6 + M1: a column 30 in beside a straight wall must not drag the wall's nodes off the wall line."""
+    floor = _rect(cols=[(230.0, 395.0), (900.0, 395.0)], segs=[(200.0, 100.0, 200.0, 700.0)])
+    r = mesh_floor(floor, Params(target_size=400.0, snap_tol=120.0))
+    m = r["metrics"]
+    assert m["segments_fully_on_edges"] == m["segments_total"] == 1, r["validation_warnings"]
+    assert m["columns_on_node"] == m["columns_total"] == 2
+    assert _has_node(r, 230.0, 395.0)                                  # the column is on its own node ...
+    wall_nodes = [n for n in r["nodes"] if abs(n["x"] - 200.0) <= 0.01]
+    assert len(wall_nodes) >= 3                                        # ... and the wall's line keeps its nodes
+    # the 1.3 order is still available (Params.chains_first=False) and still gives a valid mesh
+    old = mesh_floor(floor, Params(target_size=400.0, snap_tol=120.0, chains_first=False))
+    assert old["status"] == "SUCCEEDED" and old["metrics"]["bad_elements"] == 0
+
+
+def test_walls_whose_ends_miss_by_three_inches_become_one_node():
+    """A T junction that misses by 3 in is ONE node, with an info warning; both walls are 100% on edges."""
+    floor = _rect(segs=[(0.0, 400.0, 597.0, 400.0), (600.0, 100.0, 600.0, 700.0)])
+    r = mesh_floor(floor, Params(target_size=400.0, snap_tol=120.0))
+    m = r["metrics"]
+    assert m["segments_fully_on_edges"] == m["segments_total"] == 2
+    assert _has_node(r, 600.0, 400.0)
+    assert not _has_node(r, 597.0, 400.0)
+    assert any(w["kind"] == "SNAP" and "joined to the line of" in w["reason"] and "3.0 in" in w["reason"]
+               for w in r["validation_warnings"])
+    # a miss wider than 2 x min_node_spacing is left alone
+    far = _rect(segs=[(0.0, 400.0, 580.0, 400.0), (600.0, 100.0, 600.0, 700.0)])
+    assert not any("joined to the line of" in w["reason"] for w in mesh_floor(far, Params(target_size=400.0, snap_tol=120.0))["validation_warnings"])
+
+
+def test_wall_along_an_opening_edge_is_on_mesh_edges():
+    """A wall on the edge of a rectangular slab opening: the stretch over the slab is on edges, the rest has no slab."""
+    pts = [("1", 0, 0), ("2", 1200, 0), ("3", 1200, 300), ("4", 0, 300), ("5", 0, 500), ("6", 400, 500), ("7", 400, 300),
+           ("8", 800, 300), ("9", 800, 500), ("10", 1200, 500), ("11", 1200, 800), ("12", 0, 800)]
+    floor = {
+        "story_label": "TEST",
+        "points": [{"uid": u, "x": x, "y": y} for u, x, y in pts],
+        "shells": [
+            {"uid": "S1", "vertices": ["1", "2", "3", "4"], "section": "SLAB_A"},        # below the opening
+            {"uid": "S2", "vertices": ["4", "7", "6", "5"], "section": "SLAB_A"},        # left of it
+            {"uid": "S3", "vertices": ["8", "3", "10", "9"], "section": "SLAB_A"},       # right of it
+            {"uid": "S4", "vertices": ["5", "10", "11", "12"], "section": "SLAB_A"},     # above it
+        ],
+        "plan_columns": [],
+        # the wall runs along the opening's left edge and 100 in down into the slab below it
+        "plan_segments": [{"uid": "W1", "kind": "WALL", "x1": 400, "y1": 200, "x2": 400, "y2": 500}],
+    }
+    for aware in (True, False):
+        r = mesh_floor(floor, Params(target_size=300.0, snap_tol=90.0, conflict_aware=aware))
+        m = r["metrics"]
+        assert m["segments_fully_on_edges"] == m["segments_total"] == 1, r["validation_warnings"]
+    # a wall that lies wholly over the opening has no slab to carry an edge: not a failure, and said so
+    inside = dict(floor, plan_segments=[{"uid": "W2", "kind": "WALL", "x1": 600, "y1": 320, "x2": 600, "y2": 480}])
+    r = mesh_floor(inside, Params(target_size=300.0, snap_tol=90.0))
+    assert r["metrics"]["segments_fully_on_edges"] == 1
+    assert any("slab opening" in w["reason"] for w in r["validation_warnings"])

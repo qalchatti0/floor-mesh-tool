@@ -192,7 +192,7 @@ def test_real_gravity_floor_meets_every_hard_rule(story):
     assert max(edge_use(r).values()) <= 2
 
 
-# tool / hand element count per floor, measured 2026-12-08 on grid-bend-1.3, rounded UP to the next 0.1x
+# tool / hand element count per floor, measured 2026-12-08 on grid-bend-1.4 (only P04 moved, 365 -> 380 = 1.288x, still 1.3), rounded UP to the next 0.1x
 HAND_LIMIT = {"p03": 1.3, "p04": 1.3, "l00": 1.6, "l01": 1.4, "l02": 1.7, "l03": 1.8, "l04": 1.5,
               "l05_t1t2": 2.3, "l05_t3": 1.0, "l06_t3": 1.2}
 
@@ -211,6 +211,10 @@ def test_against_the_hand_made_p3d_floors():
     auto_tune tries both line placements): 2,545 against 1,759 (1.447x, +45%); P03 365 vs 295, L00 367 vs 234.
     Worst floor is now L05 (T1/T2), 180 vs 81: on 1.2 it "won" with 95 elements only because every
     candidate left a column off a node; now a candidate with every column on a node exists (300 in).
+    Re-measured 2026-12-08 on grid-bend-1.4 (wall-end joins, chains locked before columns when the plain
+    order leaves a wall off the mesh edges): 2,560 against 1,759 (1.455x, +46%). Only P04 changed: 380 vs
+    295 (was 365; with 365 a wall chain was 0% on edges, now it is 100%). Every other floor passes in the
+    1.3 order and is identical. Limits stay: P04 1.288x rounds up to 1.3, the total 1.455x to 1.5.
     Open: the bent global grid cannot end a line inside the floor as the hand mesh does; that is what
     still separates the counts.
     """
