@@ -68,30 +68,32 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     base = base or Params()
     trials = []
     best = None
-    for h in sizes or SIZES:
-        for f in fractions or SNAP_FRACTIONS:
-            p = replace(base, target_size=h, snap_tol=round(h * f, 1))
-            r = mesh_floor(floor, p)
-            if r["status"] != "SUCCEEDED":
-                continue
-            m = r["metrics"]
-            broken = broken_rules(m)
-            # lexicographic score: rules broken; then whether more than BAND_SHARE of the
-            # elements sit outside the 30-150 deg band; then element count (M8: the hand
-            # mesh is about one element per column bay), then band count, then angle.
-            # A strict "fewest out-of-band first" doubles the element count for a
-            # handful of 150-160 deg corners, which the hand mesh does not do.
-            over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
-            score = (len(broken), over, m["element_count"], m["elements_outside_angle_band"], -m["min_angle_deg"])
-            trials.append({"target_size": h, "snap_tol": p.snap_tol, "element_count": m["element_count"],
-                           "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
-                           "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
-                           "broken_rules": broken})
-            if best is None or score < best[0]:
-                best = (score, p, r)
+    candidates = [(h, f, aware) for h in sizes or SIZES for f in fractions or SNAP_FRACTIONS for aware in (True, False)]
+    for h, f, aware in candidates:
+        # both ways of placing the grid lines are candidates: keeping close columns on separate
+        # lines (grid-bend-1.3) saves columns on some floors, costs extra lines on others
+        p = replace(base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware)
+        r = mesh_floor(floor, p)
+        if r["status"] != "SUCCEEDED":
+            continue
+        m = r["metrics"]
+        broken = broken_rules(m)
+        # lexicographic score: rules broken; then whether more than BAND_SHARE of the
+        # elements sit outside the 30-150 deg band; then element count (M8: the hand
+        # mesh is about one element per column bay), then band count, then angle.
+        # A strict "fewest out-of-band first" doubles the element count for a
+        # handful of 150-160 deg corners, which the hand mesh does not do.
+        over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
+        score = (len(broken), over, m["element_count"], m["elements_outside_angle_band"], -m["min_angle_deg"])
+        trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "element_count": m["element_count"],
+                       "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
+                       "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
+                       "broken_rules": broken})
+        if best is None or score < best[0]:
+            best = (score, p, r)
     if best is None:
         return {"status": "REJECTED", "rejection_reason": "no parameter pair produced a mesh", "trials": trials}
     _, p, r = best
-    r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol},
+    r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol, "conflict_aware": p.conflict_aware},
                    "passed_all_rules": best[0][0] == 0}
     return r

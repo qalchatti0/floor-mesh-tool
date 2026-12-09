@@ -128,11 +128,11 @@ def measure(r, check):
     }[check]
 
 
-# (floor, rule) -> why it fails today, measured 2026-12-08 with engine grid-bend-1.2 (smoothing + lost-feature retry;
+# (floor, rule) -> why it fails today, measured 2026-12-08 with engine grid-bend-1.3 (conflict-aware lines + joined wall-end columns, auto_tune tries both placements; same two on 1.2;
 # on 1.1 this list also held p01 columns_on_node, l00/l02/l03 max_angle, l03/l05_t3 area_error - all now pass)
 KNOWN = {
-    ("p01", "segments_on_edges"): "2 walls not on mesh edges (same on grid-bend-1.0, not caused by the angle rules)",
-    ("p04", "segments_on_edges"): "3 walls not on mesh edges (7 on grid-bend-1.1; not caused by the angle rules)",
+    ("p01", "segments_on_edges"): "2 walls not on mesh edges (same on grid-bend-1.0 and 1.2, not caused by the angle rules)",
+    ("p04", "segments_on_edges"): "3 walls not on mesh edges (7 on grid-bend-1.1; 7 again when only the conflict-aware placement is allowed, 3 with the plain one that auto_tune then picks)",
 }
 
 
@@ -301,4 +301,4 @@ def test_smoothing_leaves_a_fully_locked_node_alone():
 
 def test_smooth_can_be_switched_off(rect_floor):
     r = mesh_floor(rect_floor, Params(target_size=300, snap_tol=100, wall_snap_tol=20, smooth=False))
-    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.2"
+    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.3"

@@ -46,7 +46,7 @@ from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.2"
+ENGINE_VERSION = "grid-bend-1.3"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
@@ -88,12 +88,15 @@ class Params:
     exclude_column_sections: list = field(default_factory=lambda: ["DriftRecorder"])
     # columns the user switched off in the review screen, by ETABS unique name
     exclude_column_uids: list = field(default_factory=list)
+    # keep two columns / wall ends that stand on one line of the other axis on separate grid
+    # lines (grid-bend-1.3). False = the plain per-axis stabbing of 1.2; auto_tune tries both.
+    conflict_aware: bool = True
 
 
 # --------------------------------------------------------------------------
 # STEP 2 - greedy interval stabbing
 # --------------------------------------------------------------------------
-def stab(values: list[tuple[float, int, float]]) -> list[float]:
+def stab(values: list[tuple[float, int, float]], conflicts: dict | None = None) -> list[float]:
     """
     Choose grid-line positions so every forced coordinate is within its own
     tolerance of a line.
@@ -118,16 +121,27 @@ def stab(values: list[tuple[float, int, float]]) -> list[float]:
     Walls and beams carry a SMALL tolerance and columns a LARGE one. That is
     how two coupling-beam ends 48 in apart keep two separate lines while two
     columns 40 in apart share one line and bend it.
+
+    conflicts (optional): {index into values: {indices it must NOT share a line with}}.
+    Two point features that sit on the same line of the OTHER axis but at different
+    positions along this one would claim the same grid node if one line covered both,
+    and one of them would be lost. While a group grows, an interval that conflicts
+    with a member is left for the next group. None = the plain rule above.
     """
-    iv = sorted(((c - t, c + t, c, pri) for c, pri, t in values), key=lambda v: (v[1], v[0], -v[3]))
+    iv = sorted(((c - t, c + t, c, pri, idx) for idx, (c, pri, t) in enumerate(values)),
+                key=lambda v: (v[1], v[0], -v[3]))
     lines: list[float] = []
     k = 0
     n = len(iv)
     while k < n:
         r = iv[k][1]
         group = []
+        ids: set = set()
         while k < n and iv[k][0] <= r + 1e-9:
+            if conflicts and group and not ids.isdisjoint(conflicts.get(iv[k][4], ())):
+                break
             group.append(iv[k])
+            ids.add(iv[k][4])
             k += 1
         lo = max(g[0] for g in group)
         inside = [g for g in group if lo - 1e-9 <= g[2] <= r + 1e-9]
@@ -166,6 +180,104 @@ def nearest_index(arr: list[float], v: float) -> int:
         if abs(arr[k] - v) < abs(arr[best] - v):
             best = k
     return best
+
+
+CONFLICT_GAP = 0.2   # x target size (never below the wall tolerance): the line gap the retry below also keeps
+
+
+def _conflicts(feats, lines, axis, min_sep=NODE_TOL):
+    """
+    Which stab entries on `axis` must not share a line, given the lines chosen on the OTHER axis.
+
+    feats  [(ix, iy, x, y)]: a point feature and the indices of its entries in the X and Y stab lists
+    lines  the chosen lines of the other axis (sorted)
+    Two features on the same line of the other axis whose positions along `axis` differ by more
+    than min_sep are different nodes; a single line along `axis` would give them the same node.
+    min_sep is the smallest gap between two lines worth having (the engine passes max(wall
+    tolerance, 0.2 x target size), the same gap the lost-feature retry keeps): features closer than
+    that still share a line and the retry deals with them - two lines 40 in apart are a sliver row,
+    which measured worse on every floor than one bent line. NODE_TOL as min_sep = every pair.
+    OUT: {entry index: {entry indices it conflicts with}}
+    """
+    groups: dict = {}
+    for ix, iy, x, y in feats:
+        if axis == "Y":
+            groups.setdefault(nearest_index(lines, x), []).append((iy, y))
+        else:
+            groups.setdefault(nearest_index(lines, y), []).append((ix, x))
+    out: dict = {}
+    for members in groups.values():
+        for a in range(len(members)):
+            for b in range(a + 1, len(members)):
+                (ia, va), (ib, vb) = members[a], members[b]
+                if ia != ib and abs(va - vb) > min_sep:
+                    out.setdefault(ia, set()).add(ib)
+                    out.setdefault(ib, set()).add(ia)
+    return out
+
+
+def stab_axes(vx, vy, feats, min_sep=NODE_TOL, max_rounds=3):
+    """
+    Stab X, then Y given where the X lines fell, then X again given the Y lines, until
+    nothing changes (at most max_rounds). Without point features this is stab() twice.
+    """
+    xs = stab(vx)
+    ys = stab(vy)
+    if not feats:
+        return xs, ys
+    for _ in range(max_rounds):
+        ys2 = stab(vy, _conflicts(feats, xs, "Y", min_sep))
+        xs2 = stab(vx, _conflicts(feats, ys2, "X", min_sep))
+        done = xs2 == xs and ys2 == ys
+        xs, ys = xs2, ys2
+        if done:
+            break
+    return xs, ys
+
+
+JOIN_PERP = 6.0      # a column this close to a wall line stands ON it
+JOIN_BEYOND = 30.0   # ... and this close past a wall end it is joined to that end
+
+
+def join_columns(cols, chains, warnings):
+    """
+    A column that stands on a wall/beam line, or just past one of its ends, is ONE node with
+    the wall. Chain ends are moved out to such a column (the chain dicts only; the original
+    segments are untouched, so wall coverage is still measured against the drawn length).
+
+    OUT: {column uid: (chain index, perpendicular offset, x, y)} - x, y is the column projected onto the line
+    """
+    joined: dict = {}
+    for c in cols:
+        best = None
+        for n, ch in enumerate(chains):
+            vert = ch["tag"] == "V"
+            perp = abs((c["x"] if vert else c["y"]) - ch["c"])
+            if perp > JOIN_PERP:
+                continue
+            along = c["y"] if vert else c["x"]
+            if along < ch["lo"] - NODE_TOL:
+                d = ch["lo"] - along
+            elif along > ch["hi"] + NODE_TOL:
+                d = along - ch["hi"]
+            else:
+                d = 0.0
+            if d <= JOIN_BEYOND and (best is None or (d, perp) < best[:2]):
+                best = (d, perp, n, along)
+        if best is None:
+            continue
+        d, perp, n, along = best
+        ch = chains[n]
+        if d > 0:
+            if along < ch["lo"]:
+                end, ch["lo"] = min(ch["members"], key=lambda m: min(m["y1"], m["y2"]) if ch["tag"] == "V" else min(m["x1"], m["x2"])), along
+            else:
+                end, ch["hi"] = max(ch["members"], key=lambda m: max(m["y1"], m["y2"]) if ch["tag"] == "V" else max(m["x1"], m["x2"])), along
+            warnings.append({"kind": "SNAP", "uid": f"COLUMN {c['uid']}",
+                             "reason": f"joined to the end of {end['kind']} {end['uid']} ({d:.1f} in beyond it) - one node"})
+        x, y = (ch["c"], along) if ch["tag"] == "V" else (along, ch["c"])
+        joined[c["uid"]] = (n, perp, x, y)
+    return joined
 
 
 # --------------------------------------------------------------------------
@@ -334,6 +446,7 @@ class Grid:
         # the column really stands on the slab edge (filled in by mesh_floor)
         self.ring: set = set()
         self.col_on_edge: dict = {}
+        self.col_join: dict = {}        # column uid -> (chain index, offset, x, y): stands on a wall line, one node with it
         self.final_pass = False
         self.edge_columns: list = []
         self.min_spacing = 0.0          # M3: set by mesh_floor from Params.min_node_spacing
@@ -529,6 +642,13 @@ class Grid:
             name = f"COLUMN {c['uid']}"
             edge = self.col_on_edge.get(c["uid"])          # (distance to slab edge, axis towards it)
             avoid = edge is not None and edge[0] > EDGE_TOL
+            jn = self.col_join.get(c["uid"])
+            if jn is not None and jn[0] in self.chain_line:
+                # on the wall line (or just past its end): the node of that line, which for a wall end IS the end node
+                k = self.chain_line[jn[0]]
+                fix = (k, None) if chains[jn[0]]["tag"] == "V" else (None, k)
+                if self._claim(jn[2], jn[3], name, self._near(jn[2], jn[3], radius, *fix), avoid_ring=avoid, must=True) is not None:
+                    continue
             got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius), avoid_ring=avoid, must=True)
             if got is None and avoid and self.final_pass:
                 # last pass: better on the edge ring than on no node at all
@@ -889,17 +1009,24 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     # (coordinate, priority, tolerance). Structural lines get the tight tolerance.
     fx: list[tuple[float, int, float]] = []
     fy: list[tuple[float, int, float]] = []
+    chains = build_chains(segs)
+    col_join = join_columns(cols, chains, warnings)
+    feats: list = []        # point features (columns, chain ends): (index in fx, index in fy, x, y)
     for c in cols:
+        feats.append((len(fx), len(fy), c["x"], c["y"]))
         fx.append((c["x"], PRI_COLUMN, s))
         fy.append((c["y"], PRI_COLUMN, s))
-    chains = build_chains(segs)
     for ch in chains:
         if ch["tag"] == "V":                   # vertical line: its X is a whole line, its ends are Ys
+            iw = len(fx)
             fx.append((ch["c"], PRI_WALL_LINE, sw))
             fy.append((ch["lo"], PRI_SEG_END, sw)); fy.append((ch["hi"], PRI_SEG_END, sw))
+            feats += [(iw, len(fy) - 2, ch["c"], ch["lo"]), (iw, len(fy) - 1, ch["c"], ch["hi"])]
         else:
+            iw = len(fy)
             fy.append((ch["c"], PRI_WALL_LINE, sw))
             fx.append((ch["lo"], PRI_SEG_END, sw)); fx.append((ch["hi"], PRI_SEG_END, sw))
+            feats += [(len(fx) - 2, iw, ch["lo"], ch["c"]), (len(fx) - 1, iw, ch["hi"], ch["c"])]
     for x1, y1, x2, y2 in boundary_edges:
         if abs(x1 - x2) <= AXIS_TOL:
             fx.append((x1, PRI_BOUNDARY, s))
@@ -936,8 +1063,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     extra_x: list[tuple[float, int, float]] = []
     extra_y: list[tuple[float, int, float]] = []
     for attempt in range(MAX_PASSES):
-        xs = stab(fx + extra_x)
-        ys = stab(fy + extra_y)
+        xs, ys = stab_axes(fx + extra_x, fy + extra_y, feats if p.conflict_aware else [], max(sw, CONFLICT_GAP * h))
         for axis, arr in (("X", xs), ("Y", ys)):
             for c in removes[axis]:
                 if len(arr) > 2:
@@ -949,6 +1075,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
         grid.col_on_edge = col_edge
+        grid.col_join = col_join
         grid.min_spacing = float(p.min_node_spacing)
         grid.final_pass = attempt == MAX_PASSES - 1
         lost = grid.assign_structure(cols, chains, radius=max(s, sw) * 1.5)
@@ -1041,7 +1168,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if p.smooth:
         grid.smooth(keep, domain_boundary, area_target=domain.area)
 
-    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
+    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, col_join)
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
     return result
 
@@ -1089,7 +1216,7 @@ def _snap_points(xs, ys, feats, s):
     return node, pinned, lost
 
 
-def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw):
+def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, col_join=None):
     """Number the nodes, inherit properties, validate, measure."""
     out_nodes = {}
 
@@ -1175,7 +1302,11 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
                         return True
         return False
 
-    cols_on_node = sum(1 for c in cols if has_node(c["x"], c["y"]))
+    # a column joined to a wall line / wall end counts when the node is at its projection on that line
+    # (up to JOIN_PERP in from the column itself: the wall line wins, and a SNAP note says so)
+    joined = col_join or {}
+    cols_on_node = sum(1 for c in cols if has_node(c["x"], c["y"])
+                       or (c["uid"] in joined and has_node(joined[c["uid"]][2], joined[c["uid"]][3])))
     edges = {}
     for e in elements:
         ids = e["nodes"]
