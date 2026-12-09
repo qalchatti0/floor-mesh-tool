@@ -27,7 +27,7 @@ services:
     name: fmt-app
     runtime: node
     plan: free
-    buildCommand: cd frontend && npm ci && npm run build && cd ../backend && npm ci
+    buildCommand: cd frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci
     startCommand: cd backend && npm start
     healthCheckPath: /api/health
     envVars:
@@ -38,7 +38,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: MESH_SERVICE_URL
-        fromService: { type: web, name: fmt-mesh, property: hostport }
+        sync: false          # fmt-mesh public https URL: free services get no private-network traffic
       - key: MESH_TIMEOUT_MS
         value: "120000"
       - key: ANTHROPIC_API_KEY
