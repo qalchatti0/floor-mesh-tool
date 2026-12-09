@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.local
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.DS_Store
+*.log
+# ETABS models and their Access exports are project data - never committed.
+*.accdb
+*.mdb
+*.EDB
+*.$et
