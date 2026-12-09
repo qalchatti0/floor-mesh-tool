@@ -1,0 +1,78 @@
+"""
+models.py - the request/response shapes, validated by pydantic.
+
+Why validate here when the Node backend already built the floor JSON?
+Because this service is reachable on its own URL. Anything that arrives is
+checked before the engine touches it, so a malformed request gets a 422 with
+the exact field that is wrong instead of a KeyError deep inside the mesher.
+Only the fields the engine reads are declared; extra fields pass through.
+"""
+from __future__ import annotations
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Point(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    uid: str
+    x: float
+    y: float
+
+
+class Shell(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    uid: str
+    vertices: list[str] = Field(min_length=3)
+    section: Optional[str] = None
+
+
+class PlanColumn(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    uid: str
+    x: float
+    y: float
+    section: Optional[str] = None
+
+
+class PlanSegment(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    uid: str
+    kind: Literal["WALL", "BEAM"]
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class Floor(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    story_label: str
+    points: list[Point]
+    shells: list[Shell] = Field(min_length=1)
+    plan_columns: list[PlanColumn] = []
+    plan_segments: list[PlanSegment] = []
+
+
+class LineEdit(BaseModel):
+    axis: Literal["X", "Y"]
+    coordinate: float
+    edit_type: Literal["ADD", "REMOVE"]
+
+
+class MeshParams(BaseModel):
+    target_size: float = Field(400.0, gt=0, le=5000)
+    snap_tol: float = Field(150.0, ge=0)
+    wall_snap_tol: float = Field(40.0, ge=0)
+    min_keep_fraction: float = Field(0.5, gt=0, le=1)
+    line_edits: list[LineEdit] = []
+    exclude_sections: list[str] = []
+    exclude_column_sections: list[str] = ["DriftRecorder"]
+    exclude_column_uids: list[str] = []
+
+
+class MeshRequest(BaseModel):
+    floor: Floor
+    params: MeshParams = MeshParams()
+    auto_tune: bool = False
