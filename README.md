@@ -9,6 +9,8 @@ Built as a Springboard Software Engineering capstone, on a real high-rise model
 (project 218243). On that building's podium and tower floors it replaces a meshing job
 that is otherwise done by hand.
 
+**Live app:** https://fmt-app.onrender.com (free hosting: the first load takes about a minute, and the first mesh run may need a retry while the mesh service wakes).
+
 ![meshed floor](docs/floor_p03_meshed.png)
 
 ## What it does
