@@ -159,9 +159,11 @@ def test_against_the_hand_made_p3d_floors():
     3.4x the hand-made element count on every floor, and 2.1x in total (was 1.7x / 1.5x).
     Measured 2026-10-16: 2,502 against 1,759 (+42%); worst floor L01, 295 vs 183.
     Re-measured 2026-12-08 on grid-bend-1.1: 3,459 against 1,759 (+97%); worst floor L01, 585 vs 183.
-    The count went up on purpose: the tuner now ranks "fewest elements outside the
-    30-150 deg band" ahead of "fewest elements" (rule M2), and the hard angle band
-    refuses bends that used to be accepted, so more lines are needed.
+    The count went up because the hard angle band (M2, 20-165 deg) refuses bends that
+    used to be accepted, so more lines are needed. The tuner lets element count win
+    once no more than 5% of elements are outside 30-150 deg (tune.BAND_SHARE).
+    Open: the bent global grid cannot end a line inside the floor, as the hand mesh
+    does; that is what still separates the two counts.
     """
     from app.tune import auto_tune
     total_e = total_t = 0

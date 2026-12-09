@@ -37,6 +37,7 @@ from .engine import Params, mesh_floor
 AREA_TOL = 0.015
 MIN_ANGLE = 20.0
 MAX_ANGLE = 165.0
+BAND_SHARE = 0.05   # up to 5% of elements may sit outside 30-150 deg before element count stops winning
 
 SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
 SNAP_FRACTIONS = [0.3, 0.375, 0.45]
@@ -75,8 +76,13 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                 continue
             m = r["metrics"]
             broken = broken_rules(m)
-            # lexicographic score: rules broken, elements outside the angle band, element count, angle
-            score = (len(broken), m["elements_outside_angle_band"], m["element_count"], -m["min_angle_deg"])
+            # lexicographic score: rules broken; then whether more than BAND_SHARE of the
+            # elements sit outside the 30-150 deg band; then element count (M8: the hand
+            # mesh is about one element per column bay), then band count, then angle.
+            # A strict "fewest out-of-band first" doubles the element count for a
+            # handful of 150-160 deg corners, which the hand mesh does not do.
+            over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
+            score = (len(broken), over, m["element_count"], m["elements_outside_angle_band"], -m["min_angle_deg"])
             trials.append({"target_size": h, "snap_tol": p.snap_tol, "element_count": m["element_count"],
                            "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
                            "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
