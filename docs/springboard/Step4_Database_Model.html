@@ -1,0 +1,1043 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Floor Mesh Tool — Database Model (Capstone Step 4)</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+<style>
+  body { font-family: -apple-system, Segoe UI, Arial, sans-serif; max-width: 1000px;
+         margin: 40px auto; padding: 0 20px; color: #1a1a1a; line-height: 1.55; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  h2 { font-size: 18px; margin-top: 42px; border-bottom: 2px solid #eee; padding-bottom: 6px; }
+  h3 { font-size: 15px; margin-top: 28px; color: #222; }
+  .sub { color: #666; margin-bottom: 28px; font-size: 14px; }
+  .mermaid { margin: 24px 0; }
+  table { border-collapse: collapse; width: 100%; margin-top: 18px; font-size: 14px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; }
+  code { background: #f0f0f0; padding: 1px 5px; border-radius: 3px; font-size: 13px; }
+  pre { background: #f7f7f7; border: 1px solid #e2e2e2; border-radius: 4px;
+        padding: 14px 16px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; }
+  pre code { background: none; padding: 0; font-size: 12.5px; }
+  blockquote { border-left: 3px solid #ddd; margin-left: 0; padding-left: 14px; color: #555; }
+  hr { border: none; border-top: 1px solid #eee; margin: 34px 0; }
+  .gennote { background: #fffbe6; border: 1px solid #ecd98a; border-radius: 4px;
+             padding: 10px 14px; font-size: 13px; color: #6b5a12; margin-bottom: 26px; }
+</style>
+</head>
+<body>
+<div class="gennote"><strong>Rendered view.</strong> Generated from
+<code>Capstone_Step4_Database_Model.md</code> by <code>render_step4_html.py</code>.
+Edit the Markdown and re-run the script — do not hand-edit this file.</div>
+<h1>Floor Mesh Tool — Database Model</h1>
+<p><strong>Capstone Step 4 · Plan Database Model</strong></p>
+<ul>
+<li><strong>Project:</strong> Floor Mesh Tool (ETABS → Perform3D)</li>
+<li><strong>Author:</strong> Qusay Al Chatti</li>
+<li><strong>Database:</strong> PostgreSQL 16 (Render managed)</li>
+<li><strong>Status:</strong> Canonical source of truth for the data model. <code>Capstone_Roadmap.md</code> §6 is kept in sync from this file — edit here, propagate there.</li>
+<li><strong>Supersedes:</strong> the schema sketch in Roadmap v2 §6 (see §7 for every change and why).</li>
+<li><strong>Verified:</strong> schema executed against PostgreSQL 16.13; 14 tables, 18 indexes, 13 constraint-behaviour tests (§11).</li>
+</ul>
+<hr />
+<h2>0. Reading guide</h2>
+<table>
+<thead>
+<tr>
+<th>Section</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>§1</td>
+<td>What is the shape of the data, at a glance (ERD)</td>
+</tr>
+<tr>
+<td>§2</td>
+<td>Design rules that apply to every table</td>
+</tr>
+<tr>
+<td>§3</td>
+<td>Table-by-table specification with DDL</td>
+</tr>
+<tr>
+<td>§4</td>
+<td>Relationships, cascade behaviour, ownership/authorization</td>
+</tr>
+<tr>
+<td>§5</td>
+<td>Indexes and expected row counts</td>
+</tr>
+<tr>
+<td>§6</td>
+<td>How the schema serves each export block</td>
+</tr>
+<tr>
+<td>§7</td>
+<td>What changed from Roadmap §6, and why</td>
+</tr>
+<tr>
+<td>§8</td>
+<td>Challenges and shortcomings (Step 4 explicitly asks for this)</td>
+</tr>
+<tr>
+<td>§9</td>
+<td>Open questions for the mentor</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>1. Entity-relationship diagram</h2>
+<div class="mermaid">
+erDiagram
+    users ||--o{ projects : owns
+    projects ||--o{ floors : contains
+    floors ||--o{ points : "parsed nodes"
+    floors ||--o{ shells : "coarse quads"
+    floors ||--o{ slab_props : "section lookup"
+    floors ||--o{ plan_columns : "forced points"
+    floors ||--o{ plan_segments : "forced lines (WALL|BEAM)"
+    floors ||--o{ p3d_groups : "pass-through"
+    floors ||--o{ mesh_runs : "versioned runs"
+
+    points ||--o{ shells : "p1..p4 corners"
+    shells ||--o{ shell_loads : "uniform loads"
+
+    mesh_runs ||--o{ mesh_run_line_edits : "manual line ADD/REMOVE"
+    mesh_runs ||--o{ mesh_points : "refined nodes"
+    mesh_runs ||--o{ mesh_shells : "refined quads"
+    mesh_runs ||--o| mesh_runs : "parent_run_id (lineage)"
+    mesh_points ||--o{ mesh_shells : "p1..p4 corners"
+    shells ||--o{ mesh_shells : "parent (property inheritance)"
+
+    users {
+        bigint id PK
+        citext email UK
+        text password_hash
+        timestamptz created_at
+    }
+    projects {
+        bigint id PK
+        bigint user_id FK
+        text name
+        text description
+        timestamptz created_at
+    }
+    floors {
+        bigint id PK
+        bigint project_id FK
+        text story_label
+        float8 story_elev_z
+        text source_filename
+        text source_sha256
+        text parse_engine_version
+        float8 bbox_x_min
+        float8 bbox_x_max
+        float8 bbox_y_min
+        float8 bbox_y_max
+        timestamptz uploaded_at
+    }
+    points {
+        bigint id PK
+        bigint floor_id FK
+        text etabs_uid
+        text label
+        float8 x
+        float8 y
+        float8 z
+    }
+    shells {
+        bigint id PK
+        bigint floor_id FK
+        text etabs_uid
+        text label
+        bigint p1_id FK
+        bigint p2_id FK
+        bigint p3_id FK
+        bigint p4_id FK
+        text section_name
+        float8 area
+        float8 perimeter
+    }
+    shell_loads {
+        bigint id PK
+        bigint shell_id FK
+        text load_pattern
+        text direction
+        float8 load_ksi
+    }
+    slab_props {
+        bigint id PK
+        bigint floor_id FK
+        text section_name
+        float8 thickness_in
+        text material
+    }
+    plan_columns {
+        bigint id PK
+        bigint floor_id FK
+        text etabs_uid
+        text label
+        float8 x
+        float8 y
+    }
+    plan_segments {
+        bigint id PK
+        bigint floor_id FK
+        text kind
+        text etabs_uid
+        text label
+        float8 x1
+        float8 y1
+        float8 x2
+        float8 y2
+    }
+    p3d_groups {
+        bigint id PK
+        bigint floor_id FK
+        text label
+        int group_index
+    }
+    mesh_runs {
+        bigint id PK
+        bigint floor_id FK
+        bigint parent_run_id FK
+        float8 tolerance_t
+        text status
+        text rejection_reason
+        int element_count
+        float8 area_error
+        jsonb validation_warnings
+        text engine_version
+        timestamptz created_at
+    }
+    mesh_run_line_edits {
+        bigint id PK
+        bigint mesh_run_id FK
+        char axis
+        float8 coordinate
+        text edit_type
+    }
+    mesh_points {
+        bigint id PK
+        bigint mesh_run_id FK
+        int local_uid
+        float8 x
+        float8 y
+        boolean is_original
+    }
+    mesh_shells {
+        bigint id PK
+        bigint mesh_run_id FK
+        int local_uid
+        int p1
+        int p2
+        int p3
+        int p4
+        float8 area
+        text section_name
+        float8 thickness_in
+        bigint parent_shell_id FK
+    }
+</div>
+<p><strong>Three layers, read top to bottom:</strong></p>
+<ol>
+<li><strong>Account layer</strong> — <code>users</code> → <code>projects</code> → <code>floors</code>. Generic CRUD. This is what Springboard grades.</li>
+<li><strong>As-parsed layer</strong> — everything hanging off <code>floors</code>. Immutable after upload: the tool never edits parsed geometry, it only reads it. If the input is wrong, you re-upload.</li>
+<li><strong>Run layer</strong> — <code>mesh_runs</code> and its children. Append-only, versioned, many per floor.</li>
+</ol>
+<p>The boundary between layer 2 and layer 3 is the important one: <strong>a mesh run never writes into layer 2.</strong> That is what makes "re-run at a different tolerance and compare" safe.</p>
+<hr />
+<h2>2. Rules that apply everywhere</h2>
+<pre><code class="language-sql">-- Every table follows these, so they are stated once instead of repeated 15 times.
+
+-- 1. Surrogate PK. BIGINT, never a natural key.
+--    Why: ETABS unique names are only unique within one export file, not globally.
+id            BIGSERIAL PRIMARY KEY,
+
+-- 2. Coordinates are DOUBLE PRECISION (float8), never NUMERIC.
+--    Why: they are inches, large and signed (e.g. -18432.75). NUMERIC would imply
+--    exact decimal semantics the geometry does not have. See §8.3 — the DB stores
+--    them, it never compares them for equality.
+x             DOUBLE PRECISION NOT NULL,
+
+-- 3. Timestamps are TIMESTAMPTZ, defaulted in the DB, never set by the app.
+created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+-- 4. Every FK is indexed and has an explicit ON DELETE rule (§4.2).
+--    Postgres does NOT auto-index foreign keys. Forgetting this makes
+--    cascade deletes do a sequential scan per child table.
+
+-- 5. Enumerated values are TEXT + CHECK, not a Postgres ENUM type.
+--    Why: adding a value to a real ENUM requires ALTER TYPE and is awkward in
+--    migrations. A CHECK constraint is a one-line migration.
+status        TEXT NOT NULL CHECK (status IN ('PENDING','RUNNING','SUCCEEDED','REJECTED','FAILED')),
+</code></pre>
+<p><strong>Units:</strong> all lengths in inches, matching the ETABS export. Loads in ksi. There is no unit column — the pipeline is single-unit by contract, and a unit column would create a conversion path nobody tests. If that ever changes it is a migration, not a nullable column added defensively today.</p>
+<hr />
+<h2>3. Table specifications</h2>
+<h3>3.1 Account layer</h3>
+<pre><code class="language-sql">CREATE TABLE users (
+  id             BIGSERIAL PRIMARY KEY,
+  email          CITEXT      NOT NULL UNIQUE,   -- CITEXT: case-insensitive.
+                                                -- Qusay@x.com and qusay@x.com are ONE account.
+                                                -- Doing this with LOWER() in app code is the
+                                                -- classic duplicate-account bug.
+  password_hash  TEXT        NOT NULL,          -- bcrypt output. Never the password.
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE projects (
+  id           BIGSERIAL PRIMARY KEY,
+  user_id      BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name         TEXT        NOT NULL,
+  description  TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+  -- Two users may both have a project called &quot;Bellevue&quot;; ONE user may not have two.
+  CONSTRAINT projects_unique_name_per_user UNIQUE (user_id, name)
+);
+
+CREATE TABLE floors (
+  id                   BIGSERIAL PRIMARY KEY,
+  project_id           BIGINT      NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  story_label          TEXT        NOT NULL,   -- e.g. &quot;L12 (T2)&quot; — the tower-suffix convention
+  story_elev_z         DOUBLE PRECISION NOT NULL, -- Z is carried, never compared (Roadmap §2)
+  source_filename      TEXT        NOT NULL,
+  source_sha256        TEXT        NOT NULL,   -- checksum of the uploaded workbook.
+                                               -- Powers the Phase 4 round-trip test (&quot;export -&gt;
+                                               -- re-upload -&gt; identical&quot;) and lets the UI warn
+                                               -- &quot;you already uploaded this file&quot;.
+  parse_engine_version TEXT        NOT NULL,   -- which parser build produced this row set.
+                                               -- Without it, a parser bug fixed in week 6 leaves
+                                               -- you unable to tell which floors are suspect.
+  bbox_x_min           DOUBLE PRECISION NOT NULL,  -- floor boundary box, cached (see §7.6)
+  bbox_x_max           DOUBLE PRECISION NOT NULL,
+  bbox_y_min           DOUBLE PRECISION NOT NULL,
+  bbox_y_max           DOUBLE PRECISION NOT NULL,
+  uploaded_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+</code></pre>
+<p><strong>No UNIQUE on <code>(project_id, story_label)</code>.</strong> Re-uploading the same story after fixing the ETABS model is a normal workflow, and both copies should be able to coexist until the user deletes one. Uniqueness here would force a destructive overwrite.</p>
+<hr />
+<h3>3.2 As-parsed layer — floor geometry</h3>
+<pre><code class="language-sql">CREATE TABLE points (
+  id         BIGSERIAL PRIMARY KEY,
+  floor_id   BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  etabs_uid  TEXT   NOT NULL,               -- &quot;Unique Name&quot; from the export
+  label      TEXT,
+  x          DOUBLE PRECISION NOT NULL,
+  y          DOUBLE PRECISION NOT NULL,
+  z          DOUBLE PRECISION NOT NULL,     -- retained for export fidelity only
+
+  -- ETABS UIDs are unique WITHIN one export, so the uniqueness is scoped to the floor.
+  -- This is also the lookup key the parser uses to resolve shell corners.
+  CONSTRAINT points_uid_per_floor UNIQUE (floor_id, etabs_uid)
+);
+
+CREATE TABLE shells (
+  id            BIGSERIAL PRIMARY KEY,
+  floor_id      BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  etabs_uid     TEXT   NOT NULL,
+  label         TEXT,
+
+  -- Corners as real FKs, not copied UID strings.
+  -- IN:  four point rows that must already exist on the same floor.
+  -- OUT: the DB now refuses to store a shell whose corner does not exist —
+  --      a whole class of parser bug becomes impossible instead of merely unlikely.
+  p1_id         BIGINT NOT NULL REFERENCES points(id) ON DELETE RESTRICT,
+  p2_id         BIGINT NOT NULL REFERENCES points(id) ON DELETE RESTRICT,
+  p3_id         BIGINT NOT NULL REFERENCES points(id) ON DELETE RESTRICT,
+  p4_id         BIGINT NOT NULL REFERENCES points(id) ON DELETE RESTRICT,
+
+  section_name  TEXT   NOT NULL,            -- from &quot;Shell Assignments - Sections&quot;.
+                                            -- Collapsed from the roadmap's separate
+                                            -- shell_sections table (§7.2).
+  area          DOUBLE PRECISION,
+  perimeter     DOUBLE PRECISION,
+
+  CONSTRAINT shells_uid_per_floor UNIQUE (floor_id, etabs_uid)
+);
+
+CREATE TABLE shell_loads (
+  id            BIGSERIAL PRIMARY KEY,
+  shell_id      BIGINT NOT NULL REFERENCES shells(id) ON DELETE CASCADE,
+  load_pattern  TEXT   NOT NULL,            -- e.g. &quot;SDL&quot;, &quot;LL&quot;
+  direction     TEXT   NOT NULL,            -- e.g. &quot;Gravity&quot;
+  load_ksi      DOUBLE PRECISION NOT NULL,
+
+  -- One value per (shell, pattern, direction). A duplicate is a parse error,
+  -- not a second load to be silently summed.
+  CONSTRAINT shell_loads_unique UNIQUE (shell_id, load_pattern, direction)
+);
+
+CREATE TABLE slab_props (
+  id            BIGSERIAL PRIMARY KEY,
+  floor_id      BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  section_name  TEXT   NOT NULL,
+  thickness_in  DOUBLE PRECISION NOT NULL,
+  material      TEXT   NOT NULL,
+
+  -- THIS is the property-inheritance lookup key (Roadmap §4.1 Step 4):
+  --   mesh cell -&gt; parent shell -&gt; section_name -&gt; (thickness_in, material)
+  -- Uniqueness here is what makes that lookup single-valued rather than &quot;pick one&quot;.
+  CONSTRAINT slab_props_section_per_floor UNIQUE (floor_id, section_name)
+);
+</code></pre>
+<hr />
+<h3>3.3 As-parsed layer — forced geometry (the mesh constraints)</h3>
+<pre><code class="language-sql">-- A column reduces to ONE plan point (I and J collapse). Roadmap §2.
+CREATE TABLE plan_columns (
+  id         BIGSERIAL PRIMARY KEY,
+  floor_id   BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  etabs_uid  TEXT   NOT NULL,
+  label      TEXT,
+  x          DOUBLE PRECISION NOT NULL,
+  y          DOUBLE PRECISION NOT NULL,
+  CONSTRAINT plan_columns_uid_per_floor UNIQUE (floor_id, etabs_uid)
+);
+
+-- Walls AND beams both reduce to TWO distinct plan points -&gt; a segment.
+-- One table with a kind discriminator, not two identical tables (§7.3).
+CREATE TABLE plan_segments (
+  id         BIGSERIAL PRIMARY KEY,
+  floor_id   BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  kind       TEXT   NOT NULL CHECK (kind IN ('WALL','BEAM')),
+  etabs_uid  TEXT   NOT NULL,
+  label      TEXT,
+  x1         DOUBLE PRECISION NOT NULL,
+  y1         DOUBLE PRECISION NOT NULL,
+  x2         DOUBLE PRECISION NOT NULL,
+  y2         DOUBLE PRECISION NOT NULL,
+
+  -- WORKING CASE: a wall from (100,0) to (100,480) -&gt; stored, x1&lt;&gt;x2 or y1&lt;&gt;y2. OK.
+  -- FAILURE CASE: a &quot;wall&quot; whose two plan points collapsed to (100,0)-(100,0).
+  --               That means the source was a sloped/raked wall, or malformed data.
+  --               Roadmap §2 says reject with a named reason — this CHECK is the
+  --               last line of defence if the parser assertion is ever bypassed.
+  CONSTRAINT plan_segments_non_degenerate CHECK (x1 &lt;&gt; x2 OR y1 &lt;&gt; y2),
+
+  -- MVP is axis-aligned only (Roadmap §3.3). Skew is rejected in the parser with a
+  -- named reason; this constraint makes the assumption explicit and enforced.
+  -- Phase 7 (skewed geometry) drops this constraint deliberately, as a migration.
+  CONSTRAINT plan_segments_axis_aligned CHECK (x1 = x2 OR y1 = y2),
+
+  -- uid is unique per kind: a wall and a beam may share a UID across blocks.
+  CONSTRAINT plan_segments_uid_per_floor UNIQUE (floor_id, kind, etabs_uid)
+);
+
+-- Pass-through block. Read on ingest, rewritten verbatim on export.
+-- Missing from Roadmap §6 entirely (§7.5) — without it, export cannot reproduce
+-- the `P3D Group` block and the downstream workbook loses its grouping.
+CREATE TABLE p3d_groups (
+  id           BIGSERIAL PRIMARY KEY,
+  floor_id     BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+  label        TEXT   NOT NULL,
+  group_index  INTEGER NOT NULL,            -- &quot;index&quot; is a reserved word in some dialects;
+                                            -- named group_index to stay portable
+  CONSTRAINT p3d_groups_label_per_floor UNIQUE (floor_id, label)
+);
+</code></pre>
+<p>Note the CHECK constraints on <code>plan_segments</code>. They restate rules the parser already enforces. That is deliberate: the parser is the place that produces a <em>good error message</em>, the constraint is the place that guarantees a bad row never lands. Two layers, two jobs.</p>
+<hr />
+<h3>3.4 Run layer</h3>
+<pre><code class="language-sql">CREATE TABLE mesh_runs (
+  id                  BIGSERIAL PRIMARY KEY,
+  floor_id            BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
+
+  -- Lineage. A run created by &quot;add a division line and re-run&quot; points at the run it
+  -- was derived from. NULL = a fresh run straight from the parsed floor.
+  -- ON DELETE SET NULL: deleting a parent run must not cascade away its children.
+  parent_run_id       BIGINT REFERENCES mesh_runs(id) ON DELETE SET NULL,
+
+  tolerance_t         DOUBLE PRECISION NOT NULL CHECK (tolerance_t &gt;= 0),
+  status              TEXT NOT NULL
+                        CHECK (status IN ('PENDING','RUNNING','SUCCEEDED','REJECTED','FAILED')),
+
+  -- R3: the engine rejects out-of-scope geometry with a NAMED reason.
+  -- Roadmap §6 had nowhere to store that reason (§7.4).
+  rejection_reason    TEXT,
+
+  element_count       INTEGER,
+  area_error          DOUBLE PRECISION,
+
+  -- Aspect-ratio outliers etc. — &quot;warn, do not block&quot; (Roadmap §4.2).
+  -- JSONB because the warning set will grow and each kind carries different fields;
+  -- a table per warning type is over-modelling for something only ever displayed.
+  validation_warnings JSONB NOT NULL DEFAULT '[]'::jsonb,
+
+  engine_version      TEXT NOT NULL,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+  -- A rejected run without a reason is exactly the failure mode R3 exists to prevent.
+  -- The DB refuses to store one.
+  CONSTRAINT mesh_runs_rejection_has_reason
+    CHECK (status &lt;&gt; 'REJECTED' OR rejection_reason IS NOT NULL),
+
+  -- A succeeded run must carry its metrics, or Compare Runs renders blanks.
+  CONSTRAINT mesh_runs_success_has_metrics
+    CHECK (status &lt;&gt; 'SUCCEEDED' OR (element_count IS NOT NULL AND area_error IS NOT NULL))
+);
+
+-- NEW TABLE (§7.4). Phase 4's &quot;add or remove a full-span division line -&gt; re-run&quot;
+-- MUTATES THE ENGINE INPUT. Without persisting it, a run's inputs are only
+-- (floor, tolerance_t), and re-running those inputs would NOT reproduce the run —
+-- which breaks the determinism claim and makes Compare Runs misleading.
+CREATE TABLE mesh_run_line_edits (
+  id           BIGSERIAL PRIMARY KEY,
+  mesh_run_id  BIGINT NOT NULL REFERENCES mesh_runs(id) ON DELETE CASCADE,
+  axis         CHAR(1) NOT NULL CHECK (axis IN ('X','Y')),
+  coordinate   DOUBLE PRECISION NOT NULL,
+  edit_type    TEXT    NOT NULL CHECK (edit_type IN ('ADD','REMOVE')),
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+
+  CONSTRAINT mesh_run_line_edits_unique UNIQUE (mesh_run_id, axis, coordinate, edit_type)
+);
+-- Reproducibility contract:
+--   engine_input = (floor geometry, tolerance_t, line_edits) -&gt; mesh output
+-- Same three inputs + same engine_version =&gt; byte-identical output. That is what
+-- &quot;deterministic engine&quot; has to mean in practice.
+
+CREATE TABLE mesh_points (
+  id           BIGSERIAL PRIMARY KEY,
+  mesh_run_id  BIGINT  NOT NULL REFERENCES mesh_runs(id) ON DELETE CASCADE,
+  local_uid    INTEGER NOT NULL,          -- 1..N within this run; becomes the exported
+                                          -- &quot;Unique Name&quot; in Point Object Connectivity
+  x            DOUBLE PRECISION NOT NULL,
+  y            DOUBLE PRECISION NOT NULL,
+  is_original  BOOLEAN NOT NULL DEFAULT false,  -- true if this node coincides with a
+                                                -- parsed point (useful for the canvas overlay)
+
+  -- This UNIQUE is not decoration. It is the target of the composite FK below —
+  -- Postgres will only let mesh_shells reference (mesh_run_id, local_uid) if that
+  -- pair is provably unique.
+  CONSTRAINT mesh_points_uid_per_run UNIQUE (mesh_run_id, local_uid)
+);
+
+CREATE TABLE mesh_shells (
+  id             BIGSERIAL PRIMARY KEY,
+  mesh_run_id    BIGINT  NOT NULL REFERENCES mesh_runs(id) ON DELETE CASCADE,
+  local_uid      INTEGER NOT NULL,
+
+  -- Corners as local_uid within the same run.
+  p1             INTEGER NOT NULL,
+  p2             INTEGER NOT NULL,
+  p3             INTEGER NOT NULL,
+  p4             INTEGER NOT NULL,
+
+  area           DOUBLE PRECISION,
+
+  -- Inherited property SNAPSHOT. Denormalized on purpose: it records what the engine
+  -- actually assigned at run time. If slab_props is later corrected, old runs still
+  -- show what they exported — which is the point of keeping run history.
+  section_name   TEXT NOT NULL,
+  thickness_in   DOUBLE PRECISION NOT NULL,
+
+  -- Audit trail for the inheritance decision (Roadmap §4.1 Step 4).
+  -- FK to shells(id), not a copied UID string, so the link cannot rot.
+  parent_shell_id BIGINT REFERENCES shells(id) ON DELETE SET NULL,
+
+  CONSTRAINT mesh_shells_uid_per_run UNIQUE (mesh_run_id, local_uid),
+
+  -- COMPOSITE FKs: a corner must be a node OF THE SAME RUN.
+  -- A plain FK to mesh_points(id) would allow shell in run 7 to cite a node from run 3
+  -- and the DB would happily accept it. These four constraints make that impossible.
+  CONSTRAINT mesh_shells_p1_fk FOREIGN KEY (mesh_run_id, p1)
+    REFERENCES mesh_points(mesh_run_id, local_uid) ON DELETE CASCADE,
+  CONSTRAINT mesh_shells_p2_fk FOREIGN KEY (mesh_run_id, p2)
+    REFERENCES mesh_points(mesh_run_id, local_uid) ON DELETE CASCADE,
+  CONSTRAINT mesh_shells_p3_fk FOREIGN KEY (mesh_run_id, p3)
+    REFERENCES mesh_points(mesh_run_id, local_uid) ON DELETE CASCADE,
+  CONSTRAINT mesh_shells_p4_fk FOREIGN KEY (mesh_run_id, p4)
+    REFERENCES mesh_points(mesh_run_id, local_uid) ON DELETE CASCADE
+);
+</code></pre>
+<p><strong>Corner ordering is not enforced and not attempted.</strong> Roadmap §4.1 Step 5 leaves I/J/K/L ordering to the downstream <code>SortIJKL</code> (centroid-polar-angle, already hardened). <code>p1..p4</code> is therefore an unordered set of four corners, and the schema makes no ordering promise it would then have to keep.</p>
+<p><strong><code>mesh_shell_loads</code> does not exist.</strong> See §7.1 — it was in Roadmap §6 and is removed.</p>
+<hr />
+<h2>4. Relationships and behaviour</h2>
+<h3>4.1 Cardinality summary</h3>
+<table>
+<thead>
+<tr>
+<th>Parent</th>
+<th>Child</th>
+<th>Cardinality</th>
+<th>Note</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>users</code></td>
+<td><code>projects</code></td>
+<td>1 : N</td>
+<td></td>
+</tr>
+<tr>
+<td><code>projects</code></td>
+<td><code>floors</code></td>
+<td>1 : N</td>
+<td></td>
+</tr>
+<tr>
+<td><code>floors</code></td>
+<td><code>points</code> / <code>shells</code> / <code>slab_props</code> / <code>plan_columns</code> / <code>plan_segments</code> / <code>p3d_groups</code></td>
+<td>1 : N</td>
+<td>the as-parsed snapshot</td>
+</tr>
+<tr>
+<td><code>points</code></td>
+<td><code>shells</code></td>
+<td>1 : N (×4 roles)</td>
+<td>one point is a corner of up to 4 adjacent shells</td>
+</tr>
+<tr>
+<td><code>shells</code></td>
+<td><code>shell_loads</code></td>
+<td>1 : N</td>
+<td>one row per load pattern</td>
+</tr>
+<tr>
+<td><code>floors</code></td>
+<td><code>mesh_runs</code></td>
+<td>1 : N</td>
+<td><strong>the versioning relationship</strong></td>
+</tr>
+<tr>
+<td><code>mesh_runs</code></td>
+<td><code>mesh_runs</code></td>
+<td>0..1 : N</td>
+<td>self-referencing lineage via <code>parent_run_id</code></td>
+</tr>
+<tr>
+<td><code>mesh_runs</code></td>
+<td><code>mesh_points</code> / <code>mesh_shells</code> / <code>mesh_run_line_edits</code></td>
+<td>1 : N</td>
+<td></td>
+</tr>
+<tr>
+<td><code>mesh_points</code></td>
+<td><code>mesh_shells</code></td>
+<td>1 : N (×4 roles)</td>
+<td>scoped to the same run by composite FK</td>
+</tr>
+<tr>
+<td><code>shells</code></td>
+<td><code>mesh_shells</code></td>
+<td>1 : N</td>
+<td>inheritance audit link</td>
+</tr>
+</tbody>
+</table>
+<h3>4.2 Delete behaviour — decided once, not per endpoint</h3>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Cascades to</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Delete user</td>
+<td>projects → floors → all geometry and all runs</td>
+<td><code>CASCADE</code> throughout</td>
+</tr>
+<tr>
+<td>Delete project</td>
+<td>floors → geometry → runs</td>
+<td><code>CASCADE</code></td>
+</tr>
+<tr>
+<td>Delete floor</td>
+<td>points, shells, shell_loads, slab_props, plan_columns, plan_segments, p3d_groups, mesh_runs → mesh_points, mesh_shells, line_edits</td>
+<td><code>CASCADE</code>. <strong>The UI must say "this deletes N mesh runs" before confirming.</strong></td>
+</tr>
+<tr>
+<td>Delete mesh run</td>
+<td>its points, shells, line edits</td>
+<td><code>CASCADE</code>. Child runs survive with <code>parent_run_id = NULL</code>.</td>
+</tr>
+<tr>
+<td>Delete a <code>point</code> still used by a shell</td>
+<td>—</td>
+<td><code>RESTRICT</code>. Blocked. Parsed geometry is deleted as a floor, never piecemeal.</td>
+</tr>
+<tr>
+<td>Delete a parent <code>shell</code> referenced by <code>mesh_shells</code></td>
+<td>—</td>
+<td><code>SET NULL</code> on the audit link. The old run stays readable, it just loses its provenance pointer.</td>
+</tr>
+</tbody>
+</table>
+<p>There is <strong>no soft delete</strong>. Delete means gone. Adding <code>deleted_at</code> to every table would double the WHERE clause on every query for a feature nobody asked for.</p>
+<h3>4.3 Ownership and authorization</h3>
+<p>Every protected resource resolves to a user by walking up the chain:</p>
+<pre><code class="language-sql">-- Phase 5 acceptance: &quot;a second user account cannot see the first user's projects.&quot;
+-- Every floor-scoped and run-scoped endpoint runs this guard first.
+-- IN:  the JWT's user id, and the floor id from the route (/floors/:floorId/...)
+-- OUT: one row if this user owns that floor, zero rows otherwise -&gt; 404, not 403.
+--      (404 so the API does not leak the existence of other users' floors.)
+SELECT f.id
+FROM floors   f
+JOIN projects p ON p.id = f.project_id
+WHERE f.id = $1 AND p.user_id = $2;
+
+-- For run-scoped routes, one more hop:
+SELECT r.id
+FROM mesh_runs r
+JOIN floors    f ON f.id = r.floor_id
+JOIN projects  p ON p.id = f.project_id
+WHERE r.id = $1 AND p.user_id = $2;
+</code></pre>
+<p><strong>Rejected alternative:</strong> denormalizing <code>user_id</code> onto <code>floors</code> and <code>mesh_runs</code> to make the check one hop. It would be faster, but it creates a second copy of "who owns this" that can disagree with the first, and the join is on indexed primary keys at this data volume. Correctness over a microsecond.</p>
+<hr />
+<h2>5. Indexes and expected volume</h2>
+<pre><code class="language-sql">-- Foreign keys are NOT auto-indexed by Postgres. Every FK gets one.
+CREATE INDEX ON projects            (user_id);
+CREATE INDEX ON floors              (project_id);
+CREATE INDEX ON points              (floor_id);
+CREATE INDEX ON shells              (floor_id);
+CREATE INDEX ON shells              (p1_id); -- and p2_id, p3_id, p4_id:
+CREATE INDEX ON shells              (p2_id); --   needed so the RESTRICT check on
+CREATE INDEX ON shells              (p3_id); --   points deletion is not a seq scan
+CREATE INDEX ON shells              (p4_id);
+CREATE INDEX ON shell_loads         (shell_id);
+CREATE INDEX ON slab_props          (floor_id);
+CREATE INDEX ON plan_columns        (floor_id);
+CREATE INDEX ON plan_segments       (floor_id, kind);  -- the engine always filters by kind
+CREATE INDEX ON p3d_groups          (floor_id);
+CREATE INDEX ON mesh_run_line_edits (mesh_run_id);
+CREATE INDEX ON mesh_points         (mesh_run_id);
+CREATE INDEX ON mesh_shells         (mesh_run_id);
+CREATE INDEX ON mesh_shells         (parent_shell_id);
+
+-- Run History lists runs newest-first for one floor. This is THE hot query of Phase 5.
+CREATE INDEX ON mesh_runs (floor_id, created_at DESC);
+</code></pre>
+<h3>Volume estimates</h3>
+<table>
+<thead>
+<tr>
+<th>Scenario</th>
+<th><code>mesh_points</code> / run</th>
+<th><code>mesh_shells</code> / run</th>
+<th>20 runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sample floor (<code>Sample-Input Data.xlsx</code>)</td>
+<td>~500</td>
+<td>~450</td>
+<td>~19 k rows</td>
+</tr>
+<tr>
+<td>Typical tower floor</td>
+<td>~2 000</td>
+<td>~1 900</td>
+<td>~78 k rows</td>
+</tr>
+<tr>
+<td>Stress case: podium, |X|=120, |Y|=90</td>
+<td>10 800</td>
+<td>10 591</td>
+<td>~430 k rows</td>
+</tr>
+</tbody>
+</table>
+<p>Comfortable for Postgres. The number that matters is what it would have been <em>with</em> <code>mesh_shell_loads</code>: the stress case × 4 load patterns adds <strong>~850 k rows of purely derived data</strong> on top. That is the single change that keeps this schema inside Render's free-tier storage. See §7.1.</p>
+<hr />
+<h2>6. Schema → export block coverage</h2>
+<p>Every block the export must write, and where it comes from. <strong>This table is the completeness check</strong> — a block with no source is a bug found at design time instead of in Phase 4.</p>
+<table>
+<thead>
+<tr>
+<th><code>Inputs</code> block</th>
+<th>Role</th>
+<th>Source</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Point Object Connectivity</code></td>
+<td>rewritten</td>
+<td><code>mesh_points</code> (local_uid, x, y) + <code>floors.story_elev_z</code> for Z, <code>floors.story_label</code></td>
+</tr>
+<tr>
+<td><code>Floor Object Connectivity</code></td>
+<td>rewritten</td>
+<td><code>mesh_shells</code> (local_uid, p1..p4, area); perimeter computed on the fly</td>
+</tr>
+<tr>
+<td><code>Shell Assignments - Sections</code></td>
+<td>rewritten</td>
+<td><code>mesh_shells.section_name</code></td>
+</tr>
+<tr>
+<td><code>Shell Loads - Uniform</code></td>
+<td>rewritten</td>
+<td><strong>derived:</strong> <code>mesh_shells</code> → <code>parent_shell_id</code> → <code>shell_loads</code></td>
+</tr>
+<tr>
+<td><code>Slab Property Definitions</code></td>
+<td>pass-through</td>
+<td><code>slab_props</code></td>
+</tr>
+<tr>
+<td><code>Wall Connectivity</code></td>
+<td>pass-through</td>
+<td><code>plan_segments WHERE kind='WALL'</code> (+ <code>floors.story_elev_z</code> to re-expand 2 plan points → 4 export points)</td>
+</tr>
+<tr>
+<td><code>Column Object Connectivity</code></td>
+<td>pass-through</td>
+<td><code>plan_columns</code> (+ <code>story_elev_z</code> and the story below to re-expand 1 plan point → I/J)</td>
+</tr>
+<tr>
+<td><code>Beam Object Connectivity</code></td>
+<td>pass-through</td>
+<td><code>plan_segments WHERE kind='BEAM'</code></td>
+</tr>
+<tr>
+<td><code>P3D Group</code></td>
+<td>pass-through</td>
+<td><code>p3d_groups</code></td>
+</tr>
+<tr>
+<td><code>Extracted Shell Data</code></td>
+<td>derived downstream</td>
+<td>not stored — <code>Mesh_QA.xlsm</code> regenerates it</td>
+</tr>
+<tr>
+<td><code>Elements For Point</code></td>
+<td>derived downstream</td>
+<td>not stored — <code>Mesh_QA.xlsm</code> regenerates it</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Note the re-expansion rows.</strong> Plan reduction is lossy in one specific way: a column stored as one plan point must be written back as <code>UniquePtI</code> / <code>UniquePtJ</code> at two elevations, and a wall stored as two plan points must be written back as four. The schema keeps <code>story_elev_z</code> on <code>floors</code> precisely so that inverse is computable. This is worth checking explicitly in Phase 1 — it is the part of plan reduction that is <em>not</em> obviously reversible.</p>
+<p>The <code>Shell Loads - Uniform</code> row is the load derivation:</p>
+<pre><code class="language-sql">-- One row per refined shell per load pattern, generated at export time.
+-- No mesh_shell_loads table needed: the load is a pure function of the parent shell.
+SELECT  ms.local_uid                AS unique_name,
+        sl.load_pattern,
+        sl.direction,
+        sl.load_ksi
+FROM    mesh_shells ms
+JOIN    shell_loads sl ON sl.shell_id = ms.parent_shell_id
+WHERE   ms.mesh_run_id = $1
+ORDER BY ms.local_uid, sl.load_pattern;
+</code></pre>
+<hr />
+<h2>7. Changes from Roadmap §6 — and why</h2>
+<p>Roadmap §6 was a sketch written to communicate shape, not a schema. Seven changes:</p>
+<h3>7.1 Removed <code>mesh_shell_loads</code></h3>
+<p>Roadmap §6 had <code>mesh_shell_loads (id, mesh_shell_id FK, load_pattern, direction, load_ksi)</code>.</p>
+<p>Every value in it is a copy of a <code>shell_loads</code> row, selected by <code>parent_shell_id</code>. It stores <strong>no information that isn't already in the database</strong>, and it is by far the largest table in the design (§5). Removed; the export derives it with the query in §6.</p>
+<p><em>Cost of the change:</em> if the inheritance rule ever becomes non-trivial (per-element load reduction, tributary area weighting), this becomes a real table again. That is a Phase 7 concern and a clean migration.</p>
+<h3>7.2 Collapsed <code>shell_sections</code> into <code>shells.section_name</code></h3>
+<p>Roadmap §6 had <code>shell_sections (shell_id FK, section_name)</code> — a table with no primary key holding exactly one row per shell. A strict 1:1 side table is a join with no purpose. It is now a NOT NULL column on <code>shells</code>.</p>
+<h3>7.3 Merged <code>walls</code> + <code>beams</code> into <code>plan_segments (kind)</code></h3>
+<p><strong>This is the one change worth arguing about</strong>, so here is both sides:</p>
+<p><em>For merging:</em> the two tables were byte-identical in structure. Both reduce to two plan points, both obey the same non-degenerate and axis-aligned assertions, and the engine's forced-coordinate harvest wants <strong>all</strong> segments — separate tables force a <code>UNION</code> on the hot path and two copies of every CHECK constraint.</p>
+<p><em>Against merging:</em> the export writes <code>Wall Connectivity</code> and <code>Beam Object Connectivity</code> as separate blocks, and <code>API_SectionCuts</code> treats walls and beams differently downstream. Separate tables mirror the export layout 1:1.</p>
+<p><em>Decision:</em> merge, because the discriminator column handles the export split trivially (<code>WHERE kind='WALL'</code>) while the shared validation and the shared harvest query are genuinely simpler. <strong>If the mentor prefers the 1:1-with-export-blocks argument, reverting is a mechanical change</strong> — split the table, duplicate two CHECKs.</p>
+<h3>7.4 Added <code>rejection_reason</code>, <code>validation_warnings</code>, <code>parent_run_id</code>, and <code>mesh_run_line_edits</code></h3>
+<p>Four gaps in the original, in ascending order of severity:</p>
+<ol>
+<li><code>validation_warnings</code> — Roadmap §4.2 says aspect-ratio outliers are reported as warnings. There was nowhere to put them.</li>
+<li><code>rejection_reason</code> — R3 is the project's <em>stated worst outcome</em>: a silently wrong mesh. The mitigation is "reject with a named reason." The schema had no column for the reason, so the reason could only ever live in a transient HTTP response.</li>
+<li><code>parent_run_id</code> — Phase 4 creates a new run from an existing one. Without lineage, run history is a flat list with no record of what was derived from what.</li>
+<li><strong><code>mesh_run_line_edits</code> — the important one.</strong> Phase 4's minimum interactivity is "add or remove a full-span division line, then re-run." That edit is an <em>input to the engine</em>. If it is not persisted, then re-running <code>(floor, tolerance_t)</code> produces a different mesh than the stored one, and the claim that the engine is deterministic becomes untestable against the database. Comparing two runs would also be comparing two things whose inputs differ in a way the app cannot show.</li>
+</ol>
+<h3>7.5 Added <code>p3d_groups</code></h3>
+<p>The <code>P3D Group</code> block is listed as pass-through in Roadmap §3.1 but had no table in §6. Export would have silently dropped it.</p>
+<h3>7.6 Added <code>floors.bbox_*</code>, <code>source_sha256</code>, <code>parse_engine_version</code></h3>
+<ul>
+<li><code>bbox_*</code> is a deliberate denormalization: the floor boundary contributes forced lines on <strong>every</strong> run (Roadmap §4.1 Step 1), and it never changes after upload. Computing it from <code>points</code> per run is a scan for a value that is immutable.</li>
+<li><code>source_sha256</code> supports the Phase 4 round-trip acceptance test and duplicate-upload warnings.</li>
+<li><code>parse_engine_version</code> mirrors <code>mesh_runs.engine_version</code>. Without it, a parser fix mid-build leaves no way to identify which stored floors predate it.</li>
+</ul>
+<h3>7.7 Replaced UID strings with real foreign keys</h3>
+<p><code>shells.p1..p4</code> and <code>mesh_shells.parent_shell_uid</code> were UID text in the sketch. They are now <code>BIGINT</code> FKs (<code>p1_id..p4_id</code>, <code>parent_shell_id</code>), so referential integrity is the database's job rather than the parser's good intentions.</p>
+<hr />
+<h2>8. Challenges and shortcomings</h2>
+<p><em>Step 4 asks explicitly for the structure of the data </em><em>and</em><em> its possible challenges or shortcomings. These are the ones I know about.</em></p>
+<h3>8.1 Relational rows vs. a JSONB blob for mesh geometry</h3>
+<p>The honest alternative to <code>mesh_points</code> + <code>mesh_shells</code> is one <code>mesh_runs.result JSONB</code> column holding the whole engine response. It would be simpler, faster to write, and the app never queries an individual mesh element — it always loads the whole run for the canvas.</p>
+<p><strong>Chosen relational anyway</strong>, for two reasons: Springboard grades a database-driven application, and a JSONB blob is a file store wearing a database costume; and the composite FKs in §3.4 catch a real class of engine bug (a shell citing a node that does not exist) that a blob cannot.</p>
+<p><strong>The shortcoming is real:</strong> loading a 10 000-element run means 10 000 + 10 800 rows over the wire to draw one canvas. If Phase 2's Konva performance work (R5) shows the DB round-trip is the bottleneck rather than the rendering, the escape hatch is a cached JSONB projection of the run alongside the rows — not a schema rewrite.</p>
+<h3>8.2 The mesh payload dominates storage</h3>
+<p><code>mesh_points</code> and <code>mesh_shells</code> are &gt;99% of all rows in the database. Every other table is in the hundreds. Free-tier Postgres on Render is a bounded resource, and nothing currently prunes run history.</p>
+<p><em>Mitigation, not yet built:</em> a per-floor run cap (keep the N most recent plus any run that has been exported), or a "prune runs" action in the UI. <strong>Not in the 63 h budget</strong> — noted here so it is a known limit rather than a surprise at demo time.</p>
+<h3>8.3 The database cannot enforce the tolerance rule</h3>
+<p>R4 says every coordinate comparison goes through one tolerance-aware comparator, never <code>==</code>. <strong>The database has no way to express that.</strong> A <code>UNIQUE (mesh_run_id, x, y)</code> constraint would compare floats exactly and is therefore worse than useless — it would pass on two nodes 0.0001 in apart, which is exactly the duplicate the tolerance rule exists to prevent.</p>
+<p><em>Consequence:</em> node de-duplication is an engine invariant, not a database invariant, and it needs a pytest case rather than a constraint. This asymmetry is worth stating out loud, because "the DB will catch it" is the wrong instinct here.</p>
+<h3>8.4 The schema assumes one story per floor row</h3>
+<p><code>floors</code> is the tenant of all geometry. Multi-story batch processing is out of scope (Roadmap §8), and that assumption is now baked into every FK. Supporting it later means inserting a <code>models</code> table above <code>floors</code> and re-pointing the pass-through tables (<code>slab_props</code>, <code>p3d_groups</code>) that are really model-level, not story-level, properties. Known and accepted; the alternative is building a level of hierarchy today for a feature explicitly deferred.</p>
+<h3>8.5 <code>plan_segments</code> exists before the data does</h3>
+<p>R2: the sample export predates the <code>Beam Object Connectivity</code> block. The table can be written and unit-tested now, but until a current export arrives, <code>kind='BEAM'</code> rows only ever come from synthetic fixtures. The schema is not the risk; the untested read path is.</p>
+<h3>8.6 Plan reduction is lossy, and export has to invert it</h3>
+<p>Covered in §6: columns and walls are stored reduced, and the export must re-expand them using <code>story_elev_z</code>. The schema supports it, but the inverse is an assumption, not a stored fact — if a real export ever has a column whose I and J sit at non-adjacent stories, the re-expansion is wrong and nothing in the database would notice. Phase 1 acceptance criterion 5 (persist → re-read → re-serialize identical) is what has to catch this.</p>
+<h3>8.7 Concurrency is not modelled</h3>
+<p>One user, one browser tab is assumed. Two tabs re-running the same floor produce two independent runs, which is harmless. But two tabs deleting the same project produce one success and one confusing error. No optimistic-locking or version column. Acceptable for a single-user engineering tool; would not be for a team tool.</p>
+<hr />
+<h2>9. Questions for the mentor</h2>
+<ol>
+<li><strong>§7.3</strong> — walls and beams merged into <code>plan_segments</code> with a <code>kind</code> discriminator, or kept as two tables mirroring the export blocks 1:1? I chose merge for shared validation and a single harvest query; I want the other argument made properly.</li>
+<li><strong>§8.1</strong> — relational <code>mesh_points</code> / <code>mesh_shells</code> vs. a JSONB result blob. I chose relational partly because the capstone is graded on database work. Is that a defensible engineering reason or a grading-driven one dressed up as an engineering one?</li>
+<li><strong>§4.3</strong> — 3-hop ownership join on every request vs. denormalizing <code>user_id</code> onto <code>floors</code> and <code>mesh_runs</code>. At what data volume does your answer change?</li>
+<li><strong>§8.2</strong> — is an unbounded run history acceptable for a capstone demo, or should a prune mechanism come out of the Phase 5 budget?</li>
+<li><strong>§8.3</strong> — is there a Postgres-side way to express tolerance-based node uniqueness that I am not seeing (an exclusion constraint over a rounded expression?), or is "this is an engine invariant, tested in pytest" the right answer?</li>
+</ol>
+<hr />
+<h2>10. Migration order</h2>
+<p>Tables must be created in dependency order. This is also the migration file order for Phase 0.</p>
+<pre><code>00  CREATE EXTENSION IF NOT EXISTS citext;   -- required by users.email; must run first
+01  users
+02  projects
+03  floors
+04  points
+05  shells                 (FK -&gt; points)
+06  shell_loads            (FK -&gt; shells)
+07  slab_props
+08  plan_columns
+09  plan_segments
+10  p3d_groups
+11  mesh_runs              (self-FK -&gt; mesh_runs)
+12  mesh_run_line_edits
+13  mesh_points
+14  mesh_shells            (composite FK -&gt; mesh_points, FK -&gt; shells)
+15  indexes
+</code></pre>
+<hr />
+<h2>11. Verification status</h2>
+<p>This schema is not a diagram — it has been executed. Every <code>CREATE TABLE</code> and <code>CREATE INDEX</code> block in §3 and §5 was run verbatim against <strong>PostgreSQL 16.13</strong>, in the §10 order, with no errors: 14 tables, 18 indexes.</p>
+<p>The constraint behaviour claimed in this document was then tested with real inserts and deletes. Each of the following was confirmed:</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Claim</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>CITEXT</code> email makes <code>Qusay@X.com</code> and <code>qusay@x.com</code> the same account</td>
+<td>duplicate rejected</td>
+</tr>
+<tr>
+<td>2</td>
+<td>A degenerate segment (both plan points identical) cannot be stored</td>
+<td><code>plan_segments_non_degenerate</code> fired</td>
+</tr>
+<tr>
+<td>3</td>
+<td>A skewed segment cannot be stored in the MVP schema</td>
+<td><code>plan_segments_axis_aligned</code> fired</td>
+</tr>
+<tr>
+<td>4</td>
+<td>A valid axis-aligned wall and beam store cleanly, sharing a UID across kinds</td>
+<td>accepted</td>
+</tr>
+<tr>
+<td>5</td>
+<td>A <code>REJECTED</code> run with no named reason cannot exist (R3)</td>
+<td><code>mesh_runs_rejection_has_reason</code> fired</td>
+</tr>
+<tr>
+<td>6</td>
+<td>A <code>SUCCEEDED</code> run with no metrics cannot exist</td>
+<td><code>mesh_runs_success_has_metrics</code> fired</td>
+</tr>
+<tr>
+<td>7</td>
+<td>A mesh shell cannot cite a node belonging to a different run</td>
+<td>composite FK <code>mesh_shells_p2_fk</code> fired</td>
+</tr>
+<tr>
+<td>8</td>
+<td><code>axis</code> outside {X, Y} is rejected on line edits</td>
+<td>CHECK fired</td>
+</tr>
+<tr>
+<td>9</td>
+<td>The §6 load-derivation query returns one row per element per pattern</td>
+<td>2 rows, correct values</td>
+</tr>
+<tr>
+<td>10</td>
+<td>The §4.3 ownership guard returns the floor for its owner and nothing for another user</td>
+<td>1 row / 0 rows</td>
+</tr>
+<tr>
+<td>11</td>
+<td>Deleting a parent run nulls the child's <code>parent_run_id</code> instead of deleting the child</td>
+<td>child survived, FK nulled</td>
+</tr>
+<tr>
+<td>12</td>
+<td>Deleting a point still used as a shell corner is blocked</td>
+<td><code>RESTRICT</code> fired</td>
+</tr>
+<tr>
+<td>13</td>
+<td>Deleting a floor cascades all geometry and all runs to zero</td>
+<td>all child tables empty</td>
+</tr>
+</tbody>
+</table>
+<p>The one thing this does <strong>not</strong> verify is §8.3: the tolerance rule is an engine invariant the database cannot express, and it needs a pytest case in Phase 3, not a constraint.</p>
+<hr />
+<h2>12. Changes 2026-10-16 — forced by the full Access export</h2>
+<p>The DDL as built is <code>floor-mesh-tool\backend\db\001_schema.sql</code>. It applies §3 as written
+except these four changes. Each is forced by the data, not a redesign.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Change</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C1</td>
+<td><code>shells.p1_id..p4_id</code> → table <code>shell_vertices(shell_id, seq, point_id)</code>, PK <code>(shell_id, seq)</code></td>
+<td>a coarse slab has up to 123 vertices; four columns cannot hold it</td>
+</tr>
+<tr>
+<td>C2</td>
+<td>new table <code>floor_issues(floor_id, severity REJECTION/WARNING, kind, etabs_uid, reason)</code></td>
+<td>the parser's named rejections and warnings had nowhere to live; a re-read floor lost them</td>
+</tr>
+<tr>
+<td>C3</td>
+<td><code>mesh_runs</code> + <code>target_size_in</code>, <code>params JSONB</code>, <code>auto_tuned</code>, <code>metrics JSONB</code>, <code>tuning JSONB</code>, <code>explanation</code>, <code>explanation_provider</code></td>
+<td>the engine has more inputs than <code>tolerance_t</code>; without all of them stored a run is not reproducible</td>
+</tr>
+<tr>
+<td>C4</td>
+<td>pass-through <code>plan_columns.section, pt_i_uid, pt_j_uid</code>, <code>plan_segments.pt_uids TEXT[]</code>, <code>slab_props.modeling_type</code>, <code>floors.story_order, schema_version</code>, <code>shells.diaphragm, computed_area</code></td>
+<td>export fidelity and the DriftRecorder filter</td>
+</tr>
+</tbody>
+</table>
+<p>Behaviour change: <code>shell_vertices.point_id</code> is checked <strong>at commit</strong>
+(<code>DEFERRABLE INITIALLY DEFERRED</code>), not <code>RESTRICT</code>. With a vertex table, a floor delete
+cascades to points and shells in an order Postgres chooses, and an immediate check refused
+the delete. Deleting a single still-used point is still refused at commit.</p>
+<p>Now 16 tables. §11's tests 1–13 still describe the constraints; claim 12 now fires at commit
+instead of immediately. Re-verified by <code>backend/tests/api.test.js</code> (upload, round-trip,
+cascade delete, ownership 404) on PostgreSQL 16.</p>
+<hr />
+<p><em>Related documents: <code>Capstone_Roadmap.md</code> (build plan; §6 is kept in sync from this file) · <code>Capstone_Step3_Frontend_Flow.html</code> (Step 3 — frontend control flow and UI components).</em></p>
+</body>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'default' });</script>
+</html>

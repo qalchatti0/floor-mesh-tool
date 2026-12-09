@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Floor Mesh Tool — Frontend Control Flow & UI Components (Capstone Step 3)</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+<style>
+  body { font-family: -apple-system, Segoe UI, Arial, sans-serif; max-width: 1000px; margin: 40px auto; padding: 0 20px; color: #1a1a1a; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  h2 { font-size: 18px; margin-top: 42px; border-bottom: 2px solid #eee; padding-bottom: 6px; }
+  .sub { color: #666; margin-bottom: 28px; font-size: 14px; }
+  .mermaid { margin: 20px 0; }
+  table { border-collapse: collapse; width: 100%; margin-top: 18px; font-size: 14px; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f5f5; }
+  code { background: #f0f0f0; padding: 1px 5px; border-radius: 3px; font-size: 13px; }
+  .note { color: #555; font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<h1>Floor Mesh Tool — Frontend Control Flow &amp; UI Components</h1>
+<div class="sub">Capstone Step 3 · Screens, navigation logic, route map, and per-screen UI components — mapped to Capstone_Roadmap.md phases</div>
+
+<h2>1. Control flow</h2>
+
+<div class="mermaid">
+flowchart TD
+  A["Login / Register"] -->|success: store JWT| B["Dashboard<br/>project list"]
+  A -->|invalid credentials| A
+
+  B -->|no projects yet| B1["Empty state:<br/>create your first project"]
+  B1 --> B
+  B -->|open project| C["Project View<br/>floor list"]
+
+  C -->|no floors yet| C1["Empty state:<br/>upload a floor export"]
+  C1 --> C
+  C -->|upload .xlsx| D["Upload / Parse Floor<br/>Phase 1"]
+
+  D -->|parse + plan-reduction OK| E["Plan Canvas<br/>read-only, Phase 2"]
+  D -->|reject, named reason<br/>R3| D1["Error screen:<br/>geometry out of scope /<br/>malformed data"]
+  D1 --> C
+
+  E -->|set tolerance t, run mesh| F["Mesh Service Call<br/>Phase 3"]
+  F -->|cold start, R1| F1["Waking service...<br/>health-ping state"]
+  F1 --> F
+  F -->|engine rejects, named reason| G1["Error screen:<br/>out-of-scope geometry"]
+  G1 --> E
+  F -->|success| G["Mesh Review + Export<br/>Phase 4"]
+
+  G -->|add/remove full-span line,<br/>re-run| F
+  G -->|change tolerance t,<br/>re-run| E
+  G -->|export| H["Download refined<br/>Inputs.xlsx"]
+  H --> G
+  G -->|view run history| I["Mesh Run History<br/>list runs, Phase 5"]
+  I -->|select a run| G
+  I -->|re-run at new tolerance| E
+  I -->|compare two runs| J["Compare Runs<br/>side by side, Phase 5"]
+  J --> I
+
+  C -->|delete floor| C
+  B -->|delete project| B
+  B -->|logout| A
+</div>
+<p class="note"><strong>Global (not drawn on every node to keep the diagram readable):</strong> Logout is reachable from any authenticated screen via the NavBar and returns to Login; an expired/invalid JWT on any protected route forces the same redirect. Delete actions route through a confirm dialog before mutating.</p>
+
+<h2>2. Route map (React Router)</h2>
+<table>
+<tr><th>Path</th><th>Screen</th><th>Protected</th><th>Notes</th></tr>
+<tr><td><code>/login</code></td><td>Login / Register</td><td>No</td><td>Redirects to <code>/</code> if a valid token already exists.</td></tr>
+<tr><td><code>/</code></td><td>Dashboard (project list)</td><td>Yes</td><td>Landing after auth.</td></tr>
+<tr><td><code>/projects/:projectId</code></td><td>Project View (floor list)</td><td>Yes</td><td>Floors within one project.</td></tr>
+<tr><td><code>/floors/:floorId</code></td><td>Plan Canvas</td><td>Yes</td><td>Read-only canvas + run entry point. Owns <code>ToleranceInput</code> — the only place tolerance <code>t</code> is set.</td></tr>
+<tr><td><code>/floors/:floorId/runs/:runId</code></td><td>Mesh Review + Export</td><td>Yes</td><td>One mesh run's result.</td></tr>
+<tr><td><code>/floors/:floorId/runs</code></td><td>Mesh Run History</td><td>Yes</td><td>List + select + delete runs.</td></tr>
+<tr><td><code>/floors/:floorId/runs/compare?a=&amp;b=</code></td><td>Compare Runs</td><td>Yes</td><td>Two run IDs as query params.</td></tr>
+</table>
+<p class="note">Upload/Parse and Mesh Service Call are transient states, not standalone routes — they render inside Project View and Plan Canvas respectively while a request is in flight.</p>
+<p class="note"><strong>Routing convention (deliberate, not an oversight):</strong> projects are addressed relative to the app (<code>/projects/:projectId</code>), but floors and runs are addressed by their own globally-unique IDs (<code>/floors/:floorId/...</code>) rather than nested under a project. <code>floorId</code> is a primary key (schema §6), so it needs no project prefix; the Breadcrumb resolves the parent project from the floor record's <code>project_id</code>. This keeps the four floor/run routes consistent instead of nesting one and leaving three flat.</p>
+
+<h2>3. Screen &amp; state reference</h2>
+<table>
+<tr><th>Screen / State</th><th>Roadmap phase</th><th>Notes</th></tr>
+<tr><td>Login / Register</td><td>Phase 5</td><td>JWT auth, bcrypt. Failed login re-renders same screen with error.</td></tr>
+<tr><td>Dashboard (project list)</td><td>Phase 5</td><td>CRUD on projects. Empty state shown when user has none.</td></tr>
+<tr><td>Project View (floor list)</td><td>Phase 5</td><td>CRUD on floors within a project. Empty state when no floors uploaded.</td></tr>
+<tr><td>Upload / Parse Floor</td><td>Phase 1</td><td>Block-locate by header label, plan-reduction, validation. Failure returns a named reason (R3) — user is sent back to Project View, not left on a stuck screen.</td></tr>
+<tr><td>Plan Canvas</td><td>Phase 2</td><td>react-konva, read-only. Layer toggles for shells/columns/walls/beams. Entry point for triggering a mesh run.</td></tr>
+<tr><td>Mesh Service Call</td><td>Phase 3</td><td>Node → FastAPI. Cold-start state (R1) shows an honest "waking service" message instead of a hang.</td></tr>
+<tr><td>Mesh Review + Export</td><td>Phase 4</td><td>Mesh overlay, results panel (element count, area error, aspect-ratio warnings). Minimum interactivity: add/remove a full-span line and re-run.</td></tr>
+<tr><td>Mesh Run History</td><td>Phase 5</td><td>List runs per floor: select (→ Review), re-run at a new tolerance (→ Plan Canvas), compare two, delete. This versioned run lifecycle is the CRUD substance the roadmap flags as the graded core of Phase 5.</td></tr>
+<tr><td>Compare Runs</td><td>Phase 5</td><td>Two runs side by side — element count, area error, tolerance deltas.</td></tr>
+<tr><td>Export</td><td>Phase 4</td><td>Regenerates the <code>Inputs</code> sheet in the exact downstream layout.</td></tr>
+</table>
+
+<h2>4. UI component inventory</h2>
+<p class="note">Per screen: the components to build, and the key state/props each owns. Shared components (§5) are referenced, not repeated.</p>
+<table>
+<tr><th>Screen</th><th>Components</th><th>Key state / props</th></tr>
+<tr>
+  <td>Login / Register</td>
+  <td><code>AuthForm</code>, <code>AuthModeToggle</code>, <code>ErrorBanner</code></td>
+  <td>Local: <code>email</code>, <code>password</code>, <code>mode</code> (login/register), <code>authError</code>. On success: write JWT to auth context, redirect to <code>/</code>.</td>
+</tr>
+<tr>
+  <td>Dashboard</td>
+  <td><code>NavBar</code>, <code>ProjectList</code> → <code>ProjectCard</code>, <code>CreateProjectButton</code> → <code>ProjectFormModal</code>, <code>EmptyState</code>, <code>ConfirmDeleteModal</code></td>
+  <td>Fetched: <code>projects[]</code>. Local: <code>isModalOpen</code>, <code>projectToDelete</code>. <code>ProjectCard</code> props: name, description, floorCount, onOpen, onDelete.</td>
+</tr>
+<tr>
+  <td>Project View</td>
+  <td><code>NavBar</code>, <code>Breadcrumb</code>, <code>FloorList</code> → <code>FloorCard</code>, <code>UploadFloorButton</code> → <code>FileDropzone</code>, <code>EmptyState</code>, <code>ConfirmDeleteModal</code></td>
+  <td>Route param: <code>projectId</code>. Fetched: <code>floors[]</code>. Local: <code>uploadState</code> (idle/parsing/error). <code>FloorCard</code> props: storyLabel, elevationZ, uploadedAt, onOpen, onDelete.</td>
+</tr>
+<tr>
+  <td>Upload / Parse (transient)</td>
+  <td><code>FileDropzone</code>, <code>ParseStatus</code>, <code>ParseErrorPanel</code></td>
+  <td>Local: <code>file</code>, <code>status</code> (uploading/parsing/ok/rejected), <code>namedReason</code> (R3). On reject, render <code>ParseErrorPanel</code> and route back to Project View.</td>
+</tr>
+<tr>
+  <td>Plan Canvas</td>
+  <td><code>KonvaStage</code> (world→screen transform, pan/zoom), <code>LayerTogglePanel</code>, <code>ShellHoverTooltip</code>, <code>ToleranceInput</code>, <code>RunMeshButton</code></td>
+  <td>Route param: <code>floorId</code>. Fetched: parsed floor JSON (points, shells, columns, walls, beams). Local: <code>viewTransform</code> (fit/pan/zoom), <code>layers</code> {shells, columns, walls, beams}, <code>hoveredShell</code>, <code>tolerance_t</code>. <code>RunMeshButton</code> fires the Phase 3 call. Re-runs at a new tolerance (from Review or Run History) land back here.</td>
+</tr>
+<tr>
+  <td>Mesh Service Call (transient)</td>
+  <td><code>WakingServiceState</code> (R1 health-ping), <code>LoadingOverlay</code>, <code>MeshErrorPanel</code></td>
+  <td>Local: <code>meshStatus</code> (pinging/running/ok/rejected), <code>namedReason</code>. Health-ping <code>/health</code> before showing a hang.</td>
+</tr>
+<tr>
+  <td>Mesh Review + Export</td>
+  <td><code>KonvaStage</code> + <code>MeshOverlay</code> (reuses Phase 2 transform), <code>LayerTogglePanel</code>, <code>ResultsPanel</code>, <code>LineEditControls</code>, <code>ExportButton</code>, <code>ViewHistoryButton</code></td>
+  <td>Route params: <code>floorId</code>, <code>runId</code>. Fetched: <code>mesh_run</code> (elements, points, metrics). <code>ResultsPanel</code>: elementCount, areaError, tolerance, aspectRatioWarnings, wallBeamCoverage, engineVersion. <code>LineEditControls</code> add/remove full-span line → new run.</td>
+</tr>
+<tr>
+  <td>Mesh Run History</td>
+  <td><code>NavBar</code>, <code>RunList</code> → <code>RunRow</code>, <code>CompareSelector</code>, <code>ConfirmDeleteModal</code></td>
+  <td>Route param: <code>floorId</code>. Fetched: <code>runs[]</code>. Local: <code>selectedForCompare</code> (max 2). <code>RunRow</code> props: tolerance, elementCount, areaError, createdAt, onSelect, onDelete.</td>
+</tr>
+<tr>
+  <td>Compare Runs</td>
+  <td><code>CompareView</code> → two <code>RunSummaryColumn</code>, <code>MetricDeltaBadge</code></td>
+  <td>Query params: <code>a</code>, <code>b</code> (run IDs). Fetched: two <code>mesh_run</code> records. Renders element-count / area-error / tolerance deltas side by side.</td>
+</tr>
+</table>
+
+<h2>5. Shared components</h2>
+<table>
+<tr><th>Component</th><th>Role</th></tr>
+<tr><td><code>ProtectedRoute</code></td><td>Wrapper that checks the JWT in auth context; redirects to <code>/login</code> if missing/expired. Gates every protected route in §2.</td></tr>
+<tr><td><code>NavBar</code></td><td>App title, current user email, Logout. Present on all authenticated screens.</td></tr>
+<tr><td><code>Breadcrumb</code></td><td>Projects / [project] / [floor] context trail.</td></tr>
+<tr><td><code>EmptyState</code></td><td>Reused on Dashboard (no projects) and Project View (no floors) with different copy/CTA props.</td></tr>
+<tr><td><code>ConfirmDeleteModal</code></td><td>Reused for delete-project, delete-floor, delete-run. Props: entity label, onConfirm.</td></tr>
+<tr><td><code>ErrorBanner</code> / <code>ErrorPanel</code></td><td>Consistent surface for auth errors, parse rejections, and mesh rejections — always shows the named reason, never a bare failure.</td></tr>
+<tr><td><code>KonvaStage</code> + view transform</td><td>Built once in Phase 2, reused in Phase 4 (mesh overlay) and Phase 7 (editing). The single world→screen transform lives here.</td></tr>
+<tr><td><code>LayerTogglePanel</code></td><td>Shared between Plan Canvas and Mesh Review to toggle shells/columns/walls/beams/mesh layers.</td></tr>
+</table>
+<p class="note"><strong>Tier note (per project convention):</strong> React components here are Tier 2 — the concepts to own are state ownership, props flow, and the auth-context / ProtectedRoute data flow; component boilerplate and CSS are Tier 3 and can be AI-generated. The auth flow and the world→screen transform are the two pieces worth understanding line by line.</p>
+
+</body>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'default' });</script>
+</html>
