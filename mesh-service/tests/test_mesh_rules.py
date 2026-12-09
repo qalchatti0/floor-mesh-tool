@@ -129,7 +129,7 @@ def measure(r, check):
 
 
 # (floor, rule) -> why it fails today. Empty since grid-bend-1.4: the last two (p01 and p04 segments_on_edges) are fixed -
-# see test_wall_beside_a_column_..., test_walls_whose_ends_miss_... and test_wall_along_an_opening_edge_... below.
+# see test_wall_beside_a_column_..., test_wall_along_an_opening_edge_... below; 1.5 (rule M0) removed the joins, see test_fixed_geometry.py.
 KNOWN = {}
 
 
@@ -298,7 +298,7 @@ def test_smoothing_leaves_a_fully_locked_node_alone():
 
 def test_smooth_can_be_switched_off(rect_floor):
     r = mesh_floor(rect_floor, Params(target_size=300, snap_tol=100, wall_snap_tol=20, smooth=False))
-    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.4"
+    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.5"
 
 
 # ---------------------------------------------------------------- walls on mesh edges (grid-bend-1.4)
@@ -331,21 +331,6 @@ def test_wall_beside_a_column_stays_on_its_line_and_the_column_gets_its_own_node
     # the 1.3 order is still available (Params.chains_first=False) and still gives a valid mesh
     old = mesh_floor(floor, Params(target_size=400.0, snap_tol=120.0, chains_first=False))
     assert old["status"] == "SUCCEEDED" and old["metrics"]["bad_elements"] == 0
-
-
-def test_walls_whose_ends_miss_by_three_inches_become_one_node():
-    """A T junction that misses by 3 in is ONE node, with an info warning; both walls are 100% on edges."""
-    floor = _rect(segs=[(0.0, 400.0, 597.0, 400.0), (600.0, 100.0, 600.0, 700.0)])
-    r = mesh_floor(floor, Params(target_size=400.0, snap_tol=120.0))
-    m = r["metrics"]
-    assert m["segments_fully_on_edges"] == m["segments_total"] == 2
-    assert _has_node(r, 600.0, 400.0)
-    assert not _has_node(r, 597.0, 400.0)
-    assert any(w["kind"] == "SNAP" and "joined to the line of" in w["reason"] and "3.0 in" in w["reason"]
-               for w in r["validation_warnings"])
-    # a miss wider than 2 x min_node_spacing is left alone
-    far = _rect(segs=[(0.0, 400.0, 580.0, 400.0), (600.0, 100.0, 600.0, 700.0)])
-    assert not any("joined to the line of" in w["reason"] for w in mesh_floor(far, Params(target_size=400.0, snap_tol=120.0))["validation_warnings"])
 
 
 def test_wall_along_an_opening_edge_is_on_mesh_edges():

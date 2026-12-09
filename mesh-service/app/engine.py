@@ -30,8 +30,25 @@ mesh the P3D model actually ships, not a pure orthogonal grid):
                  slab's section and loads (point-in-polygon on the centroid),
                  then validate.
 
+GRID-BEND-1.5 (rule M0: walls and columns NEVER relocate)
+    Position and extent of every wall, beam and column are fixed; only mesh nodes move. REMOVED from 1.4,
+    because each of them moved or extended drawn geometry or hid a miss behind a tolerance:
+    - join_chain_ends / JOIN_END_GAP (a chain end within 12 in of another line was moved onto it, and the
+      other chain's end was extended to meet it) and the end_snap coverage tolerance in _finish;
+    - join_columns / JOIN_PERP / JOIN_BEYOND / Grid.col_join (a column within 6 in of a wall line, or 30 in
+      past its end, was projected onto the wall and counted as "on a node" at the projection);
+    - build_chains grouped lines by round(c, 1), so a member up to 0.05 in off its chain was meshed on the
+      chain's line; now members share a line only to NODE_TOL (0.01 in). A chain is still carried across a gap
+      of up to 1 in between collinear pieces as MESH edges only (no wall's own extent changes), and every wall's
+      coverage is measured on its ORIGINAL segment.
+    Checks are exact: a column counts only with a node within 0.01 in of its input x, y; wall coverage is the
+    stretch of the original segment over the slab (a stretch over a void with no slab either side is not
+    required - info warning, kept from 1.4). Where the drawn input makes a rule impossible (a column 3 in off a
+    wall line, a wall end 3 in from the next wall) the engine emits an INPUT warning and the rule shows as
+    broken: an honest failure, never a loosened rule.
+
 GRID-BEND-1.4 (walls and beams on mesh edges, whole lines)
-    - a chain end within 12 in of another chain's line joins that line (T / L junction = one node);
+    - (removed in 1.5, rule M0) a chain end within 12 in of another chain's line joins that line (T / L junction = one node);
     - a node on a locked chain line keeps its coordinate exactly through claims, smoothing and the slab-edge
       projection (a slab corner 0.0102 in off the wall used to take the node 0.01 off it);
     - Params.chains_first: chain ends are claimed and the lines straightened and locked BEFORE the columns claim, so a
@@ -56,7 +73,7 @@ from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.4"
+ENGINE_VERSION = "grid-bend-1.5"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
@@ -386,22 +403,32 @@ def build_chains(segs, join_gap=1.0):
     OUT: [{"tag": "V"|"H", "c": line coordinate, "lo", "hi", "members": [segs],
            "inner": [interior end coordinates along the line]}]
     """
+    # rule M0: members of one chain share one line to within NODE_TOL (0.01 in), not round(c, 1) (0.05 in):
+    # a member off the chain line would be meshed on a shifted line. Sorted by c, a new line starts when a
+    # segment is more than NODE_TOL from the first member of the current line.
     groups: dict = {}
-    for sg in segs:
-        vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
-        if vertical:
-            tag, c, a, b = "V", sg["x1"], sg["y1"], sg["y2"]
-        else:
-            tag, c, a, b = "H", sg["y1"], sg["x1"], sg["x2"]
-        groups.setdefault((tag, round(c, 1)), []).append((min(a, b), max(a, b), c, sg))
+    for tag in ("V", "H"):
+        items = []
+        for sg in segs:
+            vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
+            if vertical != (tag == "V"):
+                continue
+            c, a, b = (sg["x1"], sg["y1"], sg["y2"]) if vertical else (sg["y1"], sg["x1"], sg["x2"])
+            items.append((c, min(a, b), max(a, b), sg))
+        items.sort(key=lambda t: (t[0], t[1], t[2], str(t[3]["uid"])))
+        k = -1
+        c0 = None
+        for c, lo, hi, sg in items:
+            if c0 is None or c - c0 > NODE_TOL:
+                k += 1
+                c0 = c
+            groups.setdefault((tag, k), []).append((lo, hi, c0, sg))
     chains = []
     for (tag, _), items in sorted(groups.items()):
         items.sort(key=lambda t: (t[0], t[1], str(t[3]["uid"])))
         cur = None
         for lo, hi, c, sg in items:
             if cur is not None and lo <= cur["hi"] + join_gap:
-                if lo > cur["hi"] + NODE_TOL or lo < cur["hi"] - NODE_TOL:
-                    pass
                 cur["inner"].append(lo)
                 cur["inner"].append(cur["hi"])
                 cur["hi"] = max(cur["hi"], hi)
@@ -412,6 +439,44 @@ def build_chains(segs, join_gap=1.0):
     for ch in chains:
         ch["inner"] = sorted({round(v, 4) for v in ch["inner"] if ch["lo"] + NODE_TOL < v < ch["hi"] - NODE_TOL})
     return chains
+
+
+INPUT_NEAR_PERP = 6.0     # input warning only: a column this close to a wall line but not on it
+INPUT_NEAR_END = 30.0     # ... or this close past a wall end; two wall ends this close to each other's line
+
+
+def _input_warnings(cols, chains, warnings):
+    """
+    Rule M0: walls and columns are never moved, snapped, extended or joined. Where the drawn geometry
+    misses by a few inches the mesh cannot honour every rule, and the fault is in the INPUT: say so.
+    Nothing here changes any geometry or any check; it only reports (kind "INPUT").
+    """
+    for c in cols:
+        for ch in chains:
+            vert = ch["tag"] == "V"
+            perp = abs((c["x"] if vert else c["y"]) - ch["c"])
+            along = c["y"] if vert else c["x"]
+            past = max(ch["lo"] - along, along - ch["hi"], 0.0)
+            m = ch["members"][0]
+            if NODE_TOL < perp <= INPUT_NEAR_PERP and past <= INPUT_NEAR_END:
+                where = "" if past <= NODE_TOL else f" and {past:.1f} in past its end"
+                warnings.append({"kind": "INPUT", "uid": f"COLUMN {c['uid']}",
+                                 "reason": f"column is {perp:.2f} in off the line of {m['kind']} {m['uid']}{where} - "
+                                           f"not moved (rule M0); it gets its own node, which may sit closer to the wall's nodes than the minimum spacing"})
+            elif perp <= NODE_TOL and NODE_TOL < past <= INPUT_NEAR_END:
+                warnings.append({"kind": "INPUT", "uid": f"COLUMN {c['uid']}",
+                                 "reason": f"column stands on the line of {m['kind']} {m['uid']} but {past:.1f} in past its end - "
+                                           f"wall and column are not joined (rule M0); two separate nodes, or one is reported lost"})
+    for n, ch in enumerate(chains):
+        for end in (ch["lo"], ch["hi"]):
+            for n2, o in enumerate(chains):
+                if o["tag"] == ch["tag"]:
+                    continue
+                d = abs(o["c"] - end)
+                if NODE_TOL < d <= INPUT_NEAR_END * 0.4 and o["lo"] - INPUT_NEAR_END * 0.4 <= ch["c"] <= o["hi"] + INPUT_NEAR_END * 0.4:
+                    warnings.append({"kind": "INPUT", "uid": f"{ch['members'][0]['kind']} {ch['members'][0]['uid']}",
+                                     "reason": f"end is {d:.1f} in from the line of {o['members'][0]['kind']} {o['members'][0]['uid']} - "
+                                               f"the two do not meet; neither is moved (rule M0)"})
 
 
 class Grid:
@@ -439,7 +504,6 @@ class Grid:
         # the column really stands on the slab edge (filled in by mesh_floor)
         self.ring: set = set()
         self.col_on_edge: dict = {}
-        self.col_join: dict = {}        # column uid -> (chain index, offset, x, y): stands on a wall line, one node with it
         self.final_pass = False
         self.edge_columns: list = []
         self.min_spacing = 0.0          # M3: set by mesh_floor from Params.min_node_spacing
@@ -658,13 +722,6 @@ class Grid:
             name = f"COLUMN {c['uid']}"
             edge = self.col_on_edge.get(c["uid"])          # (distance to slab edge, axis towards it)
             avoid = edge is not None and edge[0] > EDGE_TOL
-            jn = self.col_join.get(c["uid"])
-            if jn is not None and jn[0] in self.chain_line:
-                # on the wall line (or just past its end): the node of that line, which for a wall end IS the end node
-                k = self.chain_line[jn[0]]
-                fix = (k, None) if chains[jn[0]]["tag"] == "V" else (None, k)
-                if self._claim(jn[2], jn[3], name, self._near(jn[2], jn[3], radius, *fix), avoid_ring=avoid, must=True) is not None:
-                    continue
             got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius), avoid_ring=avoid, must=True)
             if got is None and avoid and self.final_pass:
                 # last pass: better on the edge ring than on no node at all
@@ -1026,8 +1083,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     fx: list[tuple[float, int, float]] = []
     fy: list[tuple[float, int, float]] = []
     chains = build_chains(segs)
-    join_chain_ends(chains, warnings)
-    col_join = join_columns(cols, chains, warnings)
+    _input_warnings(cols, chains, warnings)
     feats: list = []        # point features (columns, chain ends): (index in fx, index in fy, x, y)
     for c in cols:
         feats.append((len(fx), len(fy), c["x"], c["y"]))
@@ -1095,7 +1151,6 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
         grid.col_on_edge = col_edge
-        grid.col_join = col_join
         grid.min_spacing = float(p.min_node_spacing)
         grid.final_pass = attempt == MAX_PASSES - 1
         grid.chains_first = p.chains_first
@@ -1209,11 +1264,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if p.smooth:
         grid.smooth(keep, domain_boundary, area_target=domain.area)
 
-    end_snap: dict = {}
-    for ch in chains:
-        for uid, sides in ch.get("snap", {}).items():
-            end_snap.setdefault(uid, {}).update(sides)
-    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, col_join, end_snap)
+    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
     return result
 
@@ -1261,7 +1312,7 @@ def _snap_points(xs, ys, feats, s):
     return node, pinned, lost
 
 
-def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, col_join=None, end_snap=None):
+def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw):
     """Number the nodes, inherit properties, validate, measure."""
     out_nodes = {}
 
@@ -1347,11 +1398,8 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
                         return True
         return False
 
-    # a column joined to a wall line / wall end counts when the node is at its projection on that line
-    # (up to JOIN_PERP in from the column itself: the wall line wins, and a SNAP note says so)
-    joined = col_join or {}
-    cols_on_node = sum(1 for c in cols if has_node(c["x"], c["y"])
-                       or (c["uid"] in joined and has_node(joined[c["uid"]][2], joined[c["uid"]][3])))
+    # rule M0: a column counts only when a node is within NODE_TOL (0.01 in) of its INPUT x, y - no projection
+    cols_on_node = sum(1 for c in cols if has_node(c["x"], c["y"]))
     edges = {}
     for e in elements:
         ids = e["nodes"]
@@ -1367,9 +1415,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
         c = sg["x1"] if vertical else sg["y1"]
         lo, hi = sorted((sg["y1"], sg["y2"]) if vertical else (sg["x1"], sg["x2"]))
-        # a snapped end (join_chain_ends) was moved up to its snap distance: that much may be uncovered
-        tol = (end_snap or {}).get(str(sg["uid"]), {})
-        lo, hi = lo + tol.get("lo", 0.0), hi - tol.get("hi", 0.0)
+        # rule M0: coverage is measured along the ORIGINAL drawn segment, no end tolerance
         spans = []
         for (a_, b_) in edges:
             na, nb = nodes_out[a_ - 1], nodes_out[b_ - 1]
