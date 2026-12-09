@@ -1,0 +1,81 @@
+"""
+tune.py - pick the mesh density automatically.
+
+THE PROBLEM IT SOLVES
+    "Not too fine, not too coarse" is the subjective part of meshing a floor.
+    The engine itself is deterministic; what is subjective is the two numbers
+    you feed it: the target element size h, and the snap tolerance s (how far
+    a grid line may bend to reach a column).
+
+WHAT THIS IS - AND WHAT IT IS NOT
+    This is a SEARCH, the classical-AI kind (Roadmap §5.1): try a fixed list of
+    (h, s) pairs, throw away every mesh that breaks a hard rule, and keep the
+    one with the fewest elements. It is exhaustive over a small grid, so it is
+    deterministic too - same floor, same answer, every time.
+    It is NOT machine learning (nothing is trained) and NOT the Phase 7
+    metaheuristic (which would relax the full-span grid itself).
+
+THE RULES A CANDIDATE MUST PASS (all measured on the output):
+    - every column on its own node            (columns_on_node == columns_total)
+    - every wall/beam along mesh edges        (segments_fully_on_edges == segments_total)
+    - no inverted or non-convex element       (bad_elements == 0)
+    - mesh area within AREA_TOL of the slab   (|area_error| <= AREA_TOL)
+    - no element corner sharper than MIN_ANGLE
+
+SCORE among the survivors: fewest elements, then the largest smallest angle.
+If none survive, the least-bad one is returned with its broken rules listed -
+the search never hides a failure.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+from .engine import Params, mesh_floor
+
+AREA_TOL = 0.03
+MIN_ANGLE = 12.0
+
+SIZES = [300.0, 350.0, 400.0, 450.0, 500.0]
+SNAP_FRACTIONS = [0.3, 0.375, 0.45]
+
+
+def broken_rules(m: dict) -> list[str]:
+    out = []
+    if m["columns_on_node"] < m["columns_total"]:
+        out.append(f"{m['columns_total'] - m['columns_on_node']} column(s) not on a node")
+    if m["segments_fully_on_edges"] < m["segments_total"]:
+        out.append(f"{m['segments_total'] - m['segments_fully_on_edges']} wall/beam(s) not fully on mesh edges")
+    if m["bad_elements"]:
+        out.append(f"{m['bad_elements']} inverted/non-convex element(s)")
+    if abs(m["area_error"]) > AREA_TOL:
+        out.append(f"area off by {m['area_error'] * 100:.1f}%")
+    if m["min_angle_deg"] < MIN_ANGLE:
+        out.append(f"sharpest corner {m['min_angle_deg']:.0f} deg")
+    return out
+
+
+def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=None) -> dict:
+    base = base or Params()
+    trials = []
+    best = None
+    for h in sizes or SIZES:
+        for f in fractions or SNAP_FRACTIONS:
+            p = replace(base, target_size=h, snap_tol=round(h * f, 1))
+            r = mesh_floor(floor, p)
+            if r["status"] != "SUCCEEDED":
+                continue
+            m = r["metrics"]
+            broken = broken_rules(m)
+            # lexicographic score: rules broken first, then element count, then angle
+            score = (len(broken), m["element_count"], -m["min_angle_deg"])
+            trials.append({"target_size": h, "snap_tol": p.snap_tol, "element_count": m["element_count"],
+                           "min_angle_deg": m["min_angle_deg"], "area_error": m["area_error"],
+                           "broken_rules": broken})
+            if best is None or score < best[0]:
+                best = (score, p, r)
+    if best is None:
+        return {"status": "REJECTED", "rejection_reason": "no parameter pair produced a mesh", "trials": trials}
+    _, p, r = best
+    r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol},
+                   "passed_all_rules": best[0][0] == 0}
+    return r

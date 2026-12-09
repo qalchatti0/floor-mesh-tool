@@ -1,0 +1,119 @@
+[
+ {
+  "file": "floor_l06_t3.json",
+  "story_label": "L06 (T3)",
+  "shells": 3,
+  "columns": 29,
+  "segments": 22,
+  "rejections": 90,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l05_t1t2.json",
+  "story_label": "L05 (T1T2)",
+  "shells": 4,
+  "columns": 48,
+  "segments": 62,
+  "rejections": 43,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l05_t3.json",
+  "story_label": "L05 (T3)",
+  "shells": 1,
+  "columns": 21,
+  "segments": 22,
+  "rejections": 98,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l04.json",
+  "story_label": "L04",
+  "shells": 20,
+  "columns": 108,
+  "segments": 86,
+  "rejections": 0,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l03.json",
+  "story_label": "L03",
+  "shells": 18,
+  "columns": 133,
+  "segments": 86,
+  "rejections": 2,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l02.json",
+  "story_label": "L02",
+  "shells": 10,
+  "columns": 158,
+  "segments": 86,
+  "rejections": 2,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l01.json",
+  "story_label": "L01",
+  "shells": 4,
+  "columns": 165,
+  "segments": 86,
+  "rejections": 0,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l00.json",
+  "story_label": "L00",
+  "shells": 18,
+  "columns": 190,
+  "segments": 95,
+  "rejections": 8,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p1m.json",
+  "story_label": "P1M",
+  "shells": 7,
+  "columns": 211,
+  "segments": 69,
+  "rejections": 4,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p01.json",
+  "story_label": "P01",
+  "shells": 26,
+  "columns": 230,
+  "segments": 102,
+  "rejections": 4,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p02.json",
+  "story_label": "P02",
+  "shells": 15,
+  "columns": 238,
+  "segments": 101,
+  "rejections": 4,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p03.json",
+  "story_label": "P03",
+  "shells": 13,
+  "columns": 238,
+  "segments": 101,
+  "rejections": 4,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p04.json",
+  "story_label": "P04",
+  "shells": 15,
+  "columns": 238,
+  "segments": 100,
+  "rejections": 3,
+  "warnings": 0
+ }
+]
