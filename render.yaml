@@ -1,0 +1,47 @@
+# Render Blueprint - one click creates everything (Phase 6).
+#
+#   fmt-db     PostgreSQL
+#   fmt-mesh   the Python mesh service (private to the API in practice)
+#   fmt-app    the Express API, which ALSO serves the built React pages
+#
+# Why the API serves the pages instead of a separate static site: the login
+# cookie is httpOnly and SameSite=Lax. Same origin means the browser sends it
+# with no CORS-credentials configuration at all. Two origins would need
+# SameSite=None, credentials on every fetch, and an exact CORS allow-list.
+databases:
+  - name: fmt-db
+    plan: free
+    databaseName: floor_mesh_tool
+
+services:
+  - type: web
+    name: fmt-mesh
+    runtime: python
+    plan: free
+    rootDir: mesh-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+
+  - type: web
+    name: fmt-app
+    runtime: node
+    plan: free
+    buildCommand: cd frontend && npm ci && npm run build && cd ../backend && npm ci
+    startCommand: cd backend && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase: { name: fmt-db, property: connectionString }
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MESH_SERVICE_URL
+        fromService: { type: web, name: fmt-mesh, property: hostport }
+      - key: MESH_TIMEOUT_MS
+        value: "120000"
+      - key: ANTHROPIC_API_KEY
+        sync: false          # set by hand in the Render dashboard, never in this file
+      - key: OPENAI_API_KEY
+        sync: false
