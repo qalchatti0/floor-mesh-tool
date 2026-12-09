@@ -72,6 +72,7 @@ class MeshParams(BaseModel):
     exclude_sections: list[str] = []
     exclude_column_sections: list[str] = ["DriftRecorder"]
     exclude_column_uids: list[str] = []
+    opening_growth: float = Field(0.0, ge=0, le=20)   # grid-bend-1.6: % an opening side may move outward
 
 
 class MeshRequest(BaseModel):

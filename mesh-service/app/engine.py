@@ -30,6 +30,20 @@ mesh the P3D model actually ships, not a pure orthogonal grid):
                  slab's section and loads (point-in-polygon on the centroid),
                  then validate.
 
+GRID-BEND-1.6 (opening growth input; 0 % = identical to 1.5)
+    Params.opening_growth (percent, 0-20, default 0): each BARE axis-aligned side of an opening may move OUTWARD
+    (the opening gets larger, never smaller) by up to that % of the opening's width (left / right sides) or depth
+    (top / bottom sides), so a grid line that already exists can form the edge instead of a new line or a bent one.
+    - an opening is an INTERIOR HOLE of the slab union (shapely interiors); a notch in the outer edge is not one;
+    - a side is lined (never moves, rule M0) when a wall or beam runs along it; a side is also held when the strip
+      it would sweep is not clear slab, holds a column, or is crossed by a wall / beam;
+    - harvest: a growable side gives the one-sided interval [edge, edge + allowance] outward instead of the
+      symmetric snap interval; after the grid lines are chosen each side takes the nearest grid line inside that
+      band (growth 0 when a line is already on the edge). The mesh target (clip, boundary projection, smoothing
+      area target, area check) is the slab minus the grown openings; any size between the real opening and the
+      largest allowed is accepted. The result carries the actual growth per opening (result["opening_growth"]) and
+      an info warning (kind OPENING) per opening that grew.
+
 GRID-BEND-1.5 (rule M0: walls and columns NEVER relocate)
     Position and extent of every wall, beam and column are fixed; only mesh nodes move. REMOVED from 1.4,
     because each of them moved or extended drawn geometry or hid a miss behind a tolerance:
@@ -69,11 +83,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from shapely.geometry import Point, Polygon, LineString
+from shapely.geometry import Point, Polygon, LineString, box
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.5"
+ENGINE_VERSION = "grid-bend-1.6"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
@@ -124,11 +138,19 @@ class Params:
     # False = the 1.3 order (columns first; a column may bend a wall-line node). Costs extra grid lines
     # on some floors; auto_tune only turns it on when the plain order leaves a wall off the mesh edges.
     chains_first: bool = True
+    # grid-bend-1.6: bare sides of slab openings (interior holes) may move outward by up to this % of the
+    # opening's width / depth. 0 = off, the output is identical to grid-bend-1.5. auto_tune never changes it.
+    opening_growth: float = 0.0
 
 
 # --------------------------------------------------------------------------
 # STEP 2 - greedy interval stabbing
 # --------------------------------------------------------------------------
+def _tol(t):
+    """A tolerance is a number (symmetric, [c - t, c + t]) or (below, above): the one-sided band of an opening side."""
+    return (t, t) if not isinstance(t, tuple) else t
+
+
 def stab(values: list[tuple[float, int, float]], conflicts: dict | None = None) -> list[float]:
     """
     Choose grid-line positions so every forced coordinate is within its own
@@ -136,6 +158,7 @@ def stab(values: list[tuple[float, int, float]], conflicts: dict | None = None) 
 
     IN : values  [(coordinate c, priority, tolerance t), ...]
          each one is the INTERVAL [c - t, c + t] - "put a line somewhere in here"
+         (t may be a pair (below, above) for a one-sided interval [c - below, c + above])
     OUT: sorted list of chosen line positions
 
     THE GREEDY RULE (classic interval stabbing), and why it gives the fewest lines:
@@ -161,7 +184,7 @@ def stab(values: list[tuple[float, int, float]], conflicts: dict | None = None) 
     and one of them would be lost. While a group grows, an interval that conflicts
     with a member is left for the next group. None = the plain rule above.
     """
-    iv = sorted(((c - t, c + t, c, pri, idx) for idx, (c, pri, t) in enumerate(values)),
+    iv = sorted(((c - _tol(t)[0], c + _tol(t)[1], c, pri, idx) for idx, (c, pri, t) in enumerate(values)),
                 key=lambda v: (v[1], v[0], -v[3]))
     lines: list[float] = []
     k = 0
@@ -477,6 +500,195 @@ def _input_warnings(cols, chains, warnings):
                     warnings.append({"kind": "INPUT", "uid": f"{ch['members'][0]['kind']} {ch['members'][0]['uid']}",
                                      "reason": f"end is {d:.1f} in from the line of {o['members'][0]['kind']} {o['members'][0]['uid']} - "
                                                f"the two do not meet; neither is moved (rule M0)"})
+
+
+# --------------------------------------------------------------------------
+# grid-bend-1.6: opening growth
+# --------------------------------------------------------------------------
+GROWTH_COL_MARGIN = 1.0   # a column this close to the swept strip (on the slab side of the new edge) blocks the growth
+
+
+def _clean_ring(pts):
+    """Drop repeated and collinear vertices of a ring (without its closing point)."""
+    out = list(pts)
+    changed = True
+    while changed and len(out) >= 3:
+        changed = False
+        for k in range(len(out)):
+            a, b, c = out[k - 1], out[k], out[(k + 1) % len(out)]
+            v1 = (b[0] - a[0], b[1] - a[1])
+            v2 = (c[0] - b[0], c[1] - b[1])
+            l1, l2 = math.hypot(*v1), math.hypot(*v2)
+            if l1 <= NODE_TOL or l2 <= NODE_TOL or abs(v1[0] * v2[1] - v1[1] * v2[0]) <= 1e-9 * l1 * l2 and v1[0] * v2[0] + v1[1] * v2[1] > 0:
+                del out[k]
+                changed = True
+                break
+    return out
+
+
+def find_openings(domain, segs, pct):
+    """
+    The openings of a slab = the interior holes of its union, each with its straight axis-aligned sides.
+    [] when pct <= 0 (growth off). A notch in the outer edge is not an opening.
+
+    OUT: [{"id", "bbox", "pts", "poly", "sides": [{"k", "axis": "V"|"H", "c", "lo", "hi", "sign", "name", "limit", "lined"}]}]
+         sign = +1 / -1: which way is OUTWARD (away from the opening) along x (V) or y (H);
+         limit = pct % of the opening's width (V sides) or depth (H sides);
+         lined = a wall or beam runs along the side (within NODE_TOL of its line, overlapping it): it never moves.
+    """
+    if pct <= 0:
+        return []
+    holes = []
+    for poly in getattr(domain, "geoms", [domain]):
+        for ring in poly.interiors:
+            pts = _clean_ring(list(ring.coords)[:-1])
+            if len(pts) < 3:
+                continue
+            hp = Polygon(pts)
+            if not hp.is_valid or hp.area <= 0:
+                continue
+            minx, miny, maxx, maxy = hp.bounds
+            if maxx - minx < 1.0 or maxy - miny < 1.0:
+                continue                           # a zero-width crack between two slab polygons is not an opening
+            sides = []
+            for k in range(len(pts)):
+                a, b = pts[k], pts[(k + 1) % len(pts)]
+                if abs(a[0] - b[0]) <= AXIS_TOL and abs(a[1] - b[1]) > AXIS_TOL:
+                    axis, c, lo, hi = "V", (a[0] + b[0]) / 2, min(a[1], b[1]), max(a[1], b[1])
+                    mid = (c + 0.05, (lo + hi) / 2)
+                    sign = -1 if hp.contains(Point(*mid)) else 1
+                    name, limit = ("left" if sign < 0 else "right"), pct / 100.0 * (maxx - minx)
+                elif abs(a[1] - b[1]) <= AXIS_TOL and abs(a[0] - b[0]) > AXIS_TOL:
+                    axis, c, lo, hi = "H", (a[1] + b[1]) / 2, min(a[0], b[0]), max(a[0], b[0])
+                    mid = ((lo + hi) / 2, c + 0.05)
+                    sign = -1 if hp.contains(Point(*mid)) else 1
+                    name, limit = ("bottom" if sign < 0 else "top"), pct / 100.0 * (maxy - miny)
+                else:
+                    continue                       # a sloped side stays where it is
+                lined = False
+                for sg in segs:
+                    sv = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
+                    if sv != (axis == "V"):
+                        continue
+                    sc, sa, sb = (sg["x1"], sg["y1"], sg["y2"]) if sv else (sg["y1"], sg["x1"], sg["x2"])
+                    if abs(sc - c) <= NODE_TOL and min(hi, max(sa, sb)) - max(lo, min(sa, sb)) > NODE_TOL:
+                        lined = True
+                        break
+                sides.append({"k": k, "axis": axis, "c": c, "lo": lo, "hi": hi, "sign": sign, "name": name,
+                              "limit": limit, "lined": lined})
+            holes.append({"bbox": (minx, miny, maxx, maxy), "pts": pts, "poly": hp, "sides": sides})
+    holes.sort(key=lambda h: (round(h["bbox"][0], 3), round(h["bbox"][1], 3)))
+    for n, h in enumerate(holes):
+        h["id"] = f"O{n + 1}"
+    return holes
+
+
+def _side_box(sd, a, b):
+    """The strip of side sd between its own line and coordinate a / b (across), over its extent (along)."""
+    lo_c, hi_c = min(a, b), max(a, b)
+    return box(lo_c, sd["lo"], hi_c, sd["hi"]) if sd["axis"] == "V" else box(sd["lo"], lo_c, sd["hi"], hi_c)
+
+
+def _clear_of_features(region, near_region, cols, segs):
+    """No column inside near_region, no wall / beam running through the (slightly shrunk) region."""
+    for c in cols:
+        if near_region.intersects(Point(c["x"], c["y"])):
+            return False
+    shr = region.buffer(-0.02)
+    if not shr.is_empty:
+        for sg in segs:
+            if LineString([(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])]).intersection(shr).length > NODE_TOL:
+                return False
+    return True
+
+
+def _strip_ok(sd, g, domain, cols, segs):
+    """May side sd move outward by g? The strip must be slab, hold no column (1 in margin), and no wall / beam may cross it."""
+    sg = sd["sign"]
+    strip = _side_box(sd, sd["c"], sd["c"] + sg * g)
+    if strip.difference(domain).area > 0.01:
+        return False
+    near = _side_box(sd, sd["c"] - sg * GROWTH_COL_MARGIN, sd["c"] + sg * max(g - GROWTH_COL_MARGIN, 0.0))
+    return _clear_of_features(strip, near, cols, segs)
+
+
+def _grown_polygon(hole, grow):
+    """The opening with each side k moved outward by grow[k]: new corners = intersections of the moved side lines."""
+    pts = hole["pts"]
+    n = len(pts)
+    lines = []
+    sides = {sd["k"]: sd for sd in hole["sides"]}
+    for k in range(n):
+        a, b = pts[k], pts[(k + 1) % n]
+        g = grow.get(k, 0.0)
+        sd = sides.get(k)
+        if g and sd:
+            off = (sd["sign"] * g, 0.0) if sd["axis"] == "V" else (0.0, sd["sign"] * g)
+        else:
+            off = (0.0, 0.0)
+        lines.append(((a[0] + off[0], a[1] + off[1]), (b[0] - a[0], b[1] - a[1])))
+    new = []
+    for j in range(n):
+        (p0, d0), (p1, d1) = lines[j - 1], lines[j]
+        cr = d0[0] * d1[1] - d0[1] * d1[0]
+        if abs(cr) <= 1e-9 * math.hypot(*d0) * math.hypot(*d1):
+            new.append(pts[j])
+            continue
+        t = ((p1[0] - p0[0]) * d1[1] - (p1[1] - p0[1]) * d1[0]) / cr
+        new.append((p0[0] + t * d0[0], p0[1] + t * d0[1]))
+    return Polygon(new)
+
+
+def grow_openings(domain, holes, xs, ys, cols, segs):
+    """
+    Decide how far each bare opening side moves out, given the grid lines xs / ys: the nearest line inside the
+    side's band [edge, edge + limit] (growth 0 when a line is already on the edge). A side whose strip is not
+    clear stays. Corners are rebuilt from the moved side lines and the whole grown opening is checked again
+    (inside the slab, no column inside, no wall / beam through it); if it fails, the largest growth is dropped
+    and it is tried again, so an opening never ends up smaller than the real one or on top of a column or wall.
+
+    OUT: (target domain = slab minus the grown openings - `domain` itself when nothing grew, report list)
+    """
+    if not holes:
+        return domain, []
+    grown_polys = []
+    report = []
+    for h in holes:
+        grow = {}
+        for sd in h["sides"]:
+            if sd["lined"] or sd["limit"] <= NODE_TOL:
+                continue
+            arr = xs if sd["axis"] == "V" else ys
+            gs = sorted((v - sd["c"]) * sd["sign"] for v in arr)
+            if any(abs(g) <= NODE_TOL for g in gs):
+                continue
+            for g in gs:
+                if NODE_TOL < g <= sd["limit"] + 1e-9 and _strip_ok(sd, g, domain, cols, segs):
+                    grow[sd["k"]] = g
+                    break
+        gpoly = h["poly"]
+        while grow:
+            gpoly = _grown_polygon(h, grow)
+            added = gpoly.difference(h["poly"]) if gpoly.is_valid else None
+            if (added is not None and gpoly.contains(h["poly"].buffer(-0.01)) and added.difference(domain).area <= 0.01
+                    and _clear_of_features(added, added.buffer(-GROWTH_COL_MARGIN * 0.5), cols, segs)):
+                break
+            del grow[max(grow, key=lambda k: grow[k])]
+            gpoly = h["poly"]
+        sides_out = []
+        for sd in h["sides"]:
+            g = grow.get(sd["k"], 0.0)
+            if sd["lined"] or sd["limit"] <= NODE_TOL:
+                continue
+            sides_out.append({"side": sd["name"], "grew_in": round(g, 3), "limit_in": round(sd["limit"], 3),
+                              "pct_of_limit": round(100.0 * g / sd["limit"], 1)})
+        if grow:
+            grown_polys.append(gpoly)
+        report.append({"id": h["id"], "bbox": [round(v, 2) for v in h["bbox"]], "sides": sides_out,
+                       "grown_area": round(gpoly.area - h["poly"].area, 2) if grow else 0.0})
+    if not grown_polys:
+        return domain, report
+    return domain.difference(unary_union(grown_polys)), report
 
 
 class Grid:
@@ -1065,7 +1277,8 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if not shells:
         return _rejected("no meshable slab polygons on this floor")
 
-    domain = unary_union([r["poly"] for r in shells])
+    real_domain = unary_union([r["poly"] for r in shells])
+    domain = real_domain          # the mesh target; with opening_growth it becomes the slab minus the grown openings
     domain_prep = prep(domain)
     domain_boundary = domain.boundary
 
@@ -1077,6 +1290,19 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     boundary_edges = []
     for r in shells:
         boundary_edges += axis_edges(r["xy"])
+    growth_report: list = []
+    holes = find_openings(real_domain, segs, float(p.opening_growth))
+    growable = [(sd, h) for h in holes for sd in h["sides"] if not sd["lined"] and sd["limit"] > NODE_TOL]
+
+    def edge_tol(x1, y1, x2, y2):
+        """Snap tolerance of a slab-edge coordinate: the one-sided band outward for a growable opening side, else s."""
+        vert = abs(x1 - x2) <= AXIS_TOL
+        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+        for sd, _ in growable:
+            if (sd["axis"] == "V") == vert and abs(sd["c"] - (x1 if vert else y1)) <= NODE_TOL \
+                    and sd["lo"] - NODE_TOL <= (my if vert else mx) <= sd["hi"] + NODE_TOL:
+                return (sd["limit"], 0.0) if sd["sign"] < 0 else (0.0, sd["limit"])
+        return s
 
     # ---------------- 1. HARVEST ----------------
     # (coordinate, priority, tolerance). Structural lines get the tight tolerance.
@@ -1103,12 +1329,12 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
             feats += [(len(fx) - 2, iw, ch["lo"], ch["c"]), (len(fx) - 1, iw, ch["hi"], ch["c"])]
     for x1, y1, x2, y2 in boundary_edges:
         if abs(x1 - x2) <= AXIS_TOL:
-            fx.append((x1, PRI_BOUNDARY, s))
+            fx.append((x1, PRI_BOUNDARY, edge_tol(x1, y1, x2, y2)))
             fy.append((y1, PRI_BOUNDARY, s)); fy.append((y2, PRI_BOUNDARY, s))
         else:
-            fy.append((y1, PRI_BOUNDARY, s))
+            fy.append((y1, PRI_BOUNDARY, edge_tol(x1, y1, x2, y2)))
             fx.append((x1, PRI_BOUNDARY, s)); fx.append((x2, PRI_BOUNDARY, s))
-    minx, miny, maxx, maxy = domain.bounds
+    minx, miny, maxx, maxy = real_domain.bounds
     # The overall extremes are exact: if one merged with a nearby wall end the
     # whole outer strip of the slab would be lost.
     fx += [(minx, PRI_EDIT, NODE_TOL), (maxx, PRI_EDIT, NODE_TOL)]
@@ -1148,6 +1374,10 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
                         arr.pop(k)
         xs = fill(xs, h)
         ys = fill(ys, h)
+        if holes:
+            domain, growth_report = grow_openings(real_domain, holes, xs, ys, cols, segs)
+            domain_prep = prep(domain)
+            domain_boundary = domain.boundary
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
         grid.col_on_edge = col_edge
@@ -1237,6 +1467,13 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     for what, d in grid.edge_columns:
         warnings.append({"kind": "SNAP", "uid": what,
                          "reason": f"placed on the outer edge of the mesh; the slab edge {d:.0f} in beyond it is not modelled"})
+    for o in growth_report:
+        moved = [sd for sd in o["sides"] if sd["grew_in"] > 0]
+        if moved:
+            warnings.append({"kind": "OPENING", "uid": f"opening {o['id']}",
+                             "reason": "grown outward (opening growth " + f"{p.opening_growth:g}" + " %): " +
+                                       ", ".join(f"{sd['side']} {sd['grew_in']:.1f} in ({sd['pct_of_limit']:.0f}% of its {sd['limit_in']:.1f} in limit)" for sd in moved) +
+                                       " - the opening is larger than drawn"})
 
     # Boundary nodes of the kept region that are free to move get pulled onto the
     # slab edge, so a curved or sloped edge comes out as a chain of short straight
@@ -1264,7 +1501,9 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if p.smooth:
         grid.smooth(keep, domain_boundary, area_target=domain.area)
 
-    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
+    result = _finish(floor, p, shells, real_domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, area_domain=domain)
+    result["opening_growth"] = {"percent": float(p.opening_growth), "openings": growth_report,
+                                "total_grown_area": round(sum(o["grown_area"] for o in growth_report), 2)}
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
     return result
 
@@ -1312,7 +1551,7 @@ def _snap_points(xs, ys, feats, s):
     return node, pinned, lost
 
 
-def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw):
+def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, area_domain=None):
     """Number the nodes, inherit properties, validate, measure."""
     out_nodes = {}
 
@@ -1383,7 +1622,10 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         nodes_out.append({"local_uid": k, "x": round(x, 6), "y": round(y, 6), "is_original": nd in pinned})
 
     mesh_area = sum(e["area"] for e in elements)
-    area_error = (mesh_area - domain.area) / domain.area
+    # the area check is against the target (slab minus grown openings): any opening size between the real one and
+    # the largest allowed is accepted, never a smaller one (the grown polygon always contains the real opening)
+    target_area = (area_domain if area_domain is not None else domain).area
+    area_error = (mesh_area - target_area) / target_area
 
     # ---- acceptance checks, measured on the output, never assumed ----
     grid_index = {}
@@ -1476,7 +1718,8 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "rejection_reason": None,
         "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
-                   "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids},
+                   "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
+                   "opening_growth": p.opening_growth},
         "grid": {"x_lines": [round(v, 4) for v in xs], "y_lines": [round(v, 4) for v in ys]},
         "nodes": nodes_out,
         "elements": elements,

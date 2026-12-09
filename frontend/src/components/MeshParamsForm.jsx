@@ -6,7 +6,7 @@
 // what lets the page also send the line edits and the parent run id with the
 // same request.
 // ---------------------------------------------------------------------------
-export const DEFAULT_PARAMS = { target_size: 400, snap_tol: 150, wall_snap_tol: 40, exclude_drift: true }
+export const DEFAULT_PARAMS = { target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, exclude_drift: true }
 
 export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, disabled }) {
   function handleChange(e) {
@@ -16,6 +16,8 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
   const h = Number(value.target_size)
   const s = Number(value.snap_tol)
   const invalid = !(h > 0) || !(s >= 0) || s >= h / 2
+  const g = Number(value.opening_growth)
+  const badGrowth = !(g >= 0 && g <= 20)
 
   return (
     <div className="panel">
@@ -32,11 +34,17 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
         <label htmlFor="wall_snap_tol">Wall/beam snap distance (in)</label>
         <input id="wall_snap_tol" name="wall_snap_tol" type="number" min="0" step="2" value={value.wall_snap_tol} onChange={handleChange} />
       </fieldset>
+      {/* not part of the density search: the engine keeps this value whether or not auto-tune is on */}
+      <fieldset disabled={disabled} className="params">
+        <label htmlFor="opening_growth">Opening growth (%)</label>
+        <input id="opening_growth" name="opening_growth" type="number" min="0" max="20" step="1" value={value.opening_growth} onChange={handleChange} />
+      </fieldset>
       <label className="check">
         <input type="checkbox" name="exclude_drift" checked={value.exclude_drift} onChange={handleChange} disabled={disabled} />
         Ignore DriftRecorder frames (not real columns)
       </label>
       {!autoTune && invalid && <p className="error-inline">s must be less than half of h.</p>}
+      {badGrowth && <p className="error-inline">Opening growth must be between 0 and 20 %.</p>}
     </div>
   )
 }

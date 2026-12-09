@@ -17,6 +17,12 @@ function cleanParams(body) {
       p[k] = v
     }
   }
+  // grid-bend-1.6: how far a slab opening's bare sides may move outward, % of its width / depth (engine default 0)
+  if (body?.params?.opening_growth !== undefined && body.params.opening_growth !== '') {
+    const g = Number(body.params.opening_growth)
+    if (!Number.isFinite(g) || g < 0 || g > 20) throw new ExpressError('opening_growth must be a number from 0 to 20 (percent)', 400)
+    p.opening_growth = g
+  }
   for (const k of ['exclude_sections', 'exclude_column_sections', 'exclude_column_uids']) {
     if (Array.isArray(body?.params?.[k])) p[k] = body.params[k].map(String)
   }

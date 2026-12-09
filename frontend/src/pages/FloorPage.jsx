@@ -84,6 +84,7 @@ export default function FloorPage() {
           target_size: Number(params.target_size),
           snap_tol: Number(params.snap_tol),
           wall_snap_tol: Number(params.wall_snap_tol),
+          opening_growth: Number(params.opening_growth) || 0,
           exclude_column_sections: params.exclude_drift ? ['DriftRecorder'] : [],
           line_edits: allEdits,
         },

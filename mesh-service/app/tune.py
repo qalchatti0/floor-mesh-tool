@@ -76,6 +76,7 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     chains_first (wall / beam lines straightened and locked BEFORE the columns claim), which keeps a
     column beside a wall from dragging the wall's nodes off its line at the cost of extra grid lines.
     A floor that already passes is therefore meshed exactly as before.
+    opening_growth (grid-bend-1.6) is the user's value: it is carried unchanged into every candidate, never tuned.
     """
     base = base or Params()
     trials = []
