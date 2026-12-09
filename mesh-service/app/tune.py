@@ -19,10 +19,12 @@ THE RULES A CANDIDATE MUST PASS (all measured on the output):
     - every column on its own node            (columns_on_node == columns_total)
     - every wall/beam along mesh edges        (segments_fully_on_edges == segments_total)
     - no inverted or non-convex element       (bad_elements == 0)
-    - mesh area within AREA_TOL of the slab   (|area_error| <= AREA_TOL)
-    - no element corner sharper than MIN_ANGLE
+    - mesh area within AREA_TOL of the slab   (|area_error| <= AREA_TOL, M7)
+    - no element corner sharper than MIN_ANGLE or flatter than MAX_ANGLE (M2)
+    - no two nodes closer than the minimum node spacing, no zero-length edge (M3)
 
-SCORE among the survivors: fewest elements, then the largest smallest angle.
+SCORE among the survivors: fewest elements outside the 30-150 deg angle band,
+then fewest elements, then the largest smallest angle.
 If none survive, the least-bad one is returned with its broken rules listed -
 the search never hides a failure.
 """
@@ -32,10 +34,11 @@ from dataclasses import replace
 
 from .engine import Params, mesh_floor
 
-AREA_TOL = 0.03
-MIN_ANGLE = 12.0
+AREA_TOL = 0.015
+MIN_ANGLE = 20.0
+MAX_ANGLE = 165.0
 
-SIZES = [300.0, 350.0, 400.0, 450.0, 500.0]
+SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
 SNAP_FRACTIONS = [0.3, 0.375, 0.45]
 
 
@@ -51,6 +54,12 @@ def broken_rules(m: dict) -> list[str]:
         out.append(f"area off by {m['area_error'] * 100:.1f}%")
     if m["min_angle_deg"] < MIN_ANGLE:
         out.append(f"sharpest corner {m['min_angle_deg']:.0f} deg")
+    if m["max_angle_deg"] > MAX_ANGLE:
+        out.append(f"flattest corner {m['max_angle_deg']:.0f} deg")
+    if m["close_node_pairs"]:
+        out.append(f"{m['close_node_pairs']} node pair(s) closer than the minimum node spacing")
+    if m["zero_length_edges"]:
+        out.append(f"{m['zero_length_edges']} zero-length edge(s)")
     return out
 
 
@@ -66,10 +75,11 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                 continue
             m = r["metrics"]
             broken = broken_rules(m)
-            # lexicographic score: rules broken first, then element count, then angle
-            score = (len(broken), m["element_count"], -m["min_angle_deg"])
+            # lexicographic score: rules broken, elements outside the angle band, element count, angle
+            score = (len(broken), m["elements_outside_angle_band"], m["element_count"], -m["min_angle_deg"])
             trials.append({"target_size": h, "snap_tol": p.snap_tol, "element_count": m["element_count"],
-                           "min_angle_deg": m["min_angle_deg"], "area_error": m["area_error"],
+                           "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
+                           "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
                            "broken_rules": broken})
             if best is None or score < best[0]:
                 best = (score, p, r)

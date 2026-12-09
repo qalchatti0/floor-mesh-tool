@@ -46,12 +46,19 @@ from shapely.geometry import Point, Polygon, LineString
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.0"
+ENGINE_VERSION = "grid-bend-1.1"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
 MAX_PASSES = 6           # grid rebuilds allowed while features still lack a node
-EDGE_TOL = 36.0          # a column this close to the slab edge may sit on the outer ring (typical slab cover)
+EDGE_TOL = 12.0          # M7: a column this close to the slab edge may sit on the outer ring; further in it gets an inner node
+MIN_ANGLE_HARD = 20.0    # M2: a move that makes a cell corner sharper than this is refused
+MAX_ANGLE_HARD = 165.0   # M2: ... or flatter than this (a quad that is really a triangle)
+RELAXED_MIN_ANGLE = 10.0   # last pass only: a column or wall end may take a node that breaks M2, but not beyond this
+RELAXED_MAX_ANGLE = 175.0
+MIN_ANGLE_TARGET = 30.0  # M2 target band, measured on the output (hand mesh: 30.2 to 151.2)
+MAX_ANGLE_TARGET = 150.0
+CONVEX_SIN = 1e-3        # a corner whose sin(angle) is below this counts as straight (180 deg), i.e. NOT convex
 
 # Priority of a forced coordinate when choosing which one a grid line sits on.
 # A wall line wins over a column: a column off the line only bends one node,
@@ -69,6 +76,7 @@ class Params:
     snap_tol: float = 150.0        # s - columns / slab edges closer than this share a grid line (in)
     wall_snap_tol: float = 40.0    # walls and beams: kept on their own line unless closer than this (in)
     min_keep_fraction: float = 0.5 # a cell is kept if this share of it lies on the slab
+    min_node_spacing: float = 6.0  # M3 / P3D H5 - no two mesh nodes closer than this (in)
     line_edits: list = field(default_factory=list)   # [{axis:'X'|'Y', coordinate, edit_type:'ADD'|'REMOVE'}]
     exclude_sections: list = field(default_factory=list)
     # frames that are not real columns (recorder elements) - never mesh constraints
@@ -168,26 +176,33 @@ def signed_area(q):
 
 
 def quad_quality(q):
-    """Minimum interior angle (deg), max/min edge ratio, convex?"""
+    """
+    Quality of one quad.
+
+    OUT: (min interior angle deg, max/min edge ratio, convex?, max interior angle deg)
+
+    CONVEX means every corner turns the same way by a real amount. The test is
+    on sin(corner) = cross / (|e1| |e2|), not on the raw cross product: rounding
+    can leave a 180 deg corner with a tiny positive cross product, and P3D
+    refuses that element as concave (H2).
+    """
     angles = []
     edges = []
-    cross_signs = []
+    turns = []
     for k in range(4):
         p0, p1, p2 = q[k - 1], q[k], q[(k + 1) % 4]
         v1 = (p0[0] - p1[0], p0[1] - p1[1])
         v2 = (p2[0] - p1[0], p2[1] - p1[1])
         l1 = math.hypot(*v1)
         l2 = math.hypot(*v2)
-        edges.append(math.hypot(p2[0] - p1[0], p2[1] - p1[1]))
+        edges.append(l2)
         if l1 < 1e-9 or l2 < 1e-9:
-            return 0.0, float("inf"), False
+            return 0.0, float("inf"), False, 0.0
         cosang = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
         angles.append(math.degrees(math.acos(cosang)))
-        e1 = (p1[0] - p0[0], p1[1] - p0[1])
-        e2 = (p2[0] - p1[0], p2[1] - p1[1])
-        cross_signs.append(e1[0] * e2[1] - e1[1] * e2[0])
-    convex = all(c > 0 for c in cross_signs) or all(c < 0 for c in cross_signs)
-    return min(angles), max(edges) / max(min(edges), 1e-9), convex
+        turns.append((-v1[0] * v2[1] + v1[1] * v2[0]) / (l1 * l2))     # sin of the turn at p1
+    convex = all(t > CONVEX_SIN for t in turns) or all(t < -CONVEX_SIN for t in turns)
+    return min(angles), max(edges) / max(min(edges), 1e-9), convex, max(angles)
 
 
 def axis_edges(poly_xy):
@@ -276,23 +291,96 @@ class Grid:
         self.col_on_edge: dict = {}
         self.final_pass = False
         self.edge_columns: list = []
+        self.min_spacing = 0.0          # M3: set by mesh_floor from Params.min_node_spacing
 
-    def _move_ok(self, nd, x, y):
-        """Would moving node nd to (x, y) fold or invert any of its four cells?"""
+    def _cell_state(self, ci, cj):
+        """(folded?, signed area, min angle, max angle) of one cell as it stands now."""
+        q = [self.node[(ci, cj)], self.node[(ci + 1, cj)], self.node[(ci + 1, cj + 1)], self.node[(ci, cj + 1)]]
+        mn, _, convex, mx = quad_quality(q)
+        a = signed_area(q)
+        return (a <= 0 or not convex), a, mn, mx
+
+    def _move_ok(self, nd, x, y, band=True):
+        """
+        Would moving node nd to (x, y) be acceptable? (rules M2, M3, M12 - checked WHILE bending)
+
+        Refused when, in any of the four cells that touch nd:
+          - the cell folds, inverts or becomes concave (a 180 deg corner counts;
+            a cell that is already folded may only improve), or
+          - a corner drops below MIN_ANGLE_HARD or rises above MAX_ANGLE_HARD.
+            Only a cell that is fine now is protected: a cell that is already
+            outside the band is refused only if this move makes it worse, so one
+            bad neighbour never freezes a node.
+        Refused when the node would land closer than min_spacing to any other
+        corner of those cells, or exactly on one (zero-length edge) - unless it
+        was already that close and the move does not bring it closer.
+        band=False skips the angle band (folds and spacing are still checked);
+        it is only used by the last pass, so that a feature is not dropped for
+        want of a few degrees - the angle then shows up as a broken rule.
+        """
         i, j = nd
         old = self.node[nd]
+        cells = [(ci, cj) for ci, cj in ((i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j))
+                 if 0 <= ci < self.nx - 1 and 0 <= cj < self.ny - 1]
+        before = [self._cell_state(ci, cj) for ci, cj in cells]
+        near = {(ci + a, cj + b) for ci, cj in cells for a in (0, 1) for b in (0, 1)}
+        near.discard(nd)
         self.node[nd] = [x, y]
         ok = True
-        for ci, cj in ((i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)):
-            if 0 <= ci < self.nx - 1 and 0 <= cj < self.ny - 1:
-                q = [self.node[(ci, cj)], self.node[(ci + 1, cj)], self.node[(ci + 1, cj + 1)], self.node[(ci, cj + 1)]]
-                if signed_area(q) <= 0 or not quad_quality(q)[2]:
+        for (ci, cj), (bad0, a0, mn0, mx0) in zip(cells, before):
+            bad, a1, mn, mx = self._cell_state(ci, cj)
+            if bad and (not bad0 or a1 < a0 - 1e-6):
+                ok = False
+                break
+            if not band:
+                # relaxed (last pass): still never a near-degenerate cell
+                if (mn < RELAXED_MIN_ANGLE and mn < mn0 - 1e-6) or (mx > RELAXED_MAX_ANGLE and mx > mx0 + 1e-6):
+                    ok = False
+                    break
+                continue
+            if mn < MIN_ANGLE_HARD and (mn0 >= MIN_ANGLE_HARD or mn < mn0 - 1e-6):
+                ok = False
+                break
+            if mx > MAX_ANGLE_HARD and (mx0 <= MAX_ANGLE_HARD or mx > mx0 + 1e-6):
+                ok = False
+                break
+        if ok:
+            for other in near:
+                ox, oy = self.node[other]
+                d_new = math.hypot(ox - x, oy - y)
+                if d_new <= NODE_TOL:
+                    ok = False
+                    break
+                if d_new < self.min_spacing and d_new < math.hypot(ox - old[0], oy - old[1]) - 1e-6:
                     ok = False
                     break
         self.node[nd] = old
         return ok
 
-    def _claim(self, x, y, name, candidates, avoid_ring=False):
+    def _claim(self, x, y, name, candidates, avoid_ring=False, must=False):
+        """Claim a node for a feature; must=True (columns, wall ends) may fall back to the relaxed band on the last pass."""
+        got = self._claim_try(x, y, name, candidates, avoid_ring, True)
+        if got is None and must and self.final_pass:
+            got = self._claim_try(x, y, name, candidates, avoid_ring, False)
+        return got
+
+    def _worst_corner(self, nd):
+        """How far the worst corner in the four cells around nd is from square: max(max angle, 180 - min angle)."""
+        i, j = nd
+        worst = 0.0
+        for ci, cj in ((i - 1, j - 1), (i, j - 1), (i - 1, j), (i, j)):
+            if 0 <= ci < self.nx - 1 and 0 <= cj < self.ny - 1:
+                _, _, mn, mx = self._cell_state(ci, cj)
+                worst = max(worst, mx, 180.0 - mn)
+        return worst
+
+    def _claim_try(self, x, y, name, candidates, avoid_ring, band):
+        """
+        Claim the first (nearest) free candidate node whose move is acceptable.
+        Without the band (last pass only) every acceptable candidate is tried
+        and the one that leaves the worst corner nearest to square wins.
+        """
+        best = None
         for nd in candidates:
             if avoid_ring and nd in self.ring:
                 continue
@@ -304,12 +392,23 @@ class Grid:
                 continue
             if nd in self.y_locked and abs(self.node[nd][1] - y) > NODE_TOL:
                 continue
-            if not self._move_ok(nd, x, y):
+            if not self._move_ok(nd, x, y, band):
                 continue
+            if band:
+                best = (0.0, nd)
+                break
+            old = self.node[nd]
             self.node[nd] = [x, y]
-            self.owner[nd] = name
-            return nd
-        return None
+            w = self._worst_corner(nd)
+            self.node[nd] = old
+            if best is None or w < best[0] - 1e-9:
+                best = (w, nd)
+        if best is None:
+            return None
+        nd = best[1]
+        self.node[nd] = [x, y]
+        self.owner[nd] = name
+        return nd
 
     def _near(self, x, y, radius, fix_i=None, fix_j=None):
         """Candidate nodes around (x, y), nearest first (by un-moved grid position)."""
@@ -375,7 +474,7 @@ class Grid:
                 else:
                     m["j"] = k
         for m in sorted(merged.values(), key=lambda m: (m["i"] is None, m["j"] is None, m["x"], m["y"])):
-            if self._claim(m["x"], m["y"], m["name"], self._near(m["x"], m["y"], radius, m["i"], m["j"])) is None:
+            if self._claim(m["x"], m["y"], m["name"], self._near(m["x"], m["y"], radius, m["i"], m["j"]), must=True) is None:
                 hint = "Y" if m["i"] is not None and m["j"] is None else "X" if m["j"] is not None and m["i"] is None else "XY"
                 lost.append((m["x"], m["y"], m["name"], "no free grid node near this wall/beam line end", hint))
 
@@ -383,10 +482,10 @@ class Grid:
             name = f"COLUMN {c['uid']}"
             edge = self.col_on_edge.get(c["uid"])          # (distance to slab edge, axis towards it)
             avoid = edge is not None and edge[0] > EDGE_TOL
-            got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius), avoid_ring=avoid)
+            got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius), avoid_ring=avoid, must=True)
             if got is None and avoid and self.final_pass:
                 # last pass: better on the edge ring than on no node at all
-                got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius))
+                got = self._claim(c["x"], c["y"], name, self._near(c["x"], c["y"], radius), must=True)
                 if got is not None:
                     self.edge_columns.append((name, edge[0]))
                     continue
@@ -469,8 +568,8 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     s = float(p.snap_tol)
     sw = float(p.wall_snap_tol)
     warnings: list[dict] = []
-    if h <= 0 or s < 0 or sw < 0:
-        return _rejected("target_size must be > 0 and both snap tolerances >= 0")
+    if h <= 0 or s < 0 or sw < 0 or p.min_node_spacing < 0:
+        return _rejected("target_size must be > 0, both snap tolerances >= 0 and min_node_spacing >= 0")
     if s >= h / 2:
         return _rejected(f"snap_tol ({s:g} in) must be less than half of target_size ({h:g} in), "
                          "otherwise two neighbouring lines can both claim the same feature")
@@ -573,6 +672,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
         grid.col_on_edge = col_edge
+        grid.min_spacing = float(p.min_node_spacing)
         grid.final_pass = attempt == MAX_PASSES - 1
         lost = grid.assign_structure(cols, chains, radius=max(s, sw) * 1.5)
         if not lost or attempt == MAX_PASSES - 1:
@@ -582,14 +682,15 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         # another one is a sliver element, which is worse than a bent line.
         min_gap = max(sw, 0.2 * h)
         for x, y, what, _, hint in lost:
+            gap = min_gap
             for axis, v, arr, extra in (("X", x, xs, extra_x), ("Y", y, ys, extra_y)):
                 if axis not in hint:
                     continue
                 k = nearest_index(arr, v)
                 d = v - arr[k]
-                if abs(d) < min_gap:
-                    v = arr[k] + (min_gap if d >= 0 else -min_gap)
-                extra.append((v, PRI_EDIT, min_gap / 2))
+                if abs(d) < gap:
+                    v = arr[k] + (gap if d >= 0 else -gap)
+                extra.append((v, PRI_EDIT, gap / 2))
     for x, y, what, why, _ in lost:
         warnings.append({"kind": "SNAP", "uid": what, "reason": why})
     for what, d in grid.edge_columns:
@@ -641,7 +742,9 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         if grid._move_ok(nd, nxp, nyp):
             node[nd] = [nxp, nyp]
 
-    return _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
+    result = _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw)
+    result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
+    return result
 
 
 def _outer_ring(xs, ys, domain, domain_prep, keep_fraction):
@@ -699,19 +802,31 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
     elements = []
     bad = 0
     min_angle_all = 180.0
+    max_angle_all = 0.0
+    out_of_band = 0
     max_ratio_all = 1.0
     straddle = 0
     for (i, j) in sorted(keep, key=lambda t: (t[1], t[0])):
         corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
         q = [tuple(node[c]) for c in corners]
         a = signed_area(q)
-        ang, ratio, convex = quad_quality(q)
+        ang, ratio, convex, ang_max = quad_quality(q)
+        ex, ey = round(sum(v[0] for v in q) / 4, 1), round(sum(v[1] for v in q) / 4, 1)
         if a <= 0 or not convex:
             bad += 1
             warnings.append({"kind": "ELEMENT", "uid": f"cell {i},{j}",
                              "reason": f"{'inverted' if a <= 0 else 'non-convex'} quad after snapping (min angle {ang:.0f} deg) - add or remove a line here",
-                             "x": round(sum(v[0] for v in q) / 4, 1), "y": round(sum(v[1] for v in q) / 4, 1)})
+                             "x": ex, "y": ey})
+        elif ang < MIN_ANGLE_TARGET or ang_max > MAX_ANGLE_TARGET:
+            out_of_band += 1
+            hard = ang < MIN_ANGLE_HARD or ang_max > MAX_ANGLE_HARD
+            warnings.append({"kind": "ELEMENT", "uid": f"cell {i},{j}",
+                             "reason": f"corner angles {ang:.0f} to {ang_max:.0f} deg are outside the "
+                                       f"{MIN_ANGLE_TARGET:.0f}-{MAX_ANGLE_TARGET:.0f} deg band"
+                                       + (" (beyond the hard limit)" if hard else ""),
+                             "x": ex, "y": ey})
         min_angle_all = min(min_angle_all, ang)
+        max_angle_all = max(max_angle_all, ang_max)
         max_ratio_all = max(max_ratio_all, ratio)
         cx = sum(v[0] for v in q) / 4
         cy = sum(v[1] for v in q) / 4
@@ -804,6 +919,19 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
             seg_report.append((sg["kind"], sg["uid"], frac))
     for kind, uid, frac in seg_report:
         warnings.append({"kind": kind, "uid": uid, "reason": f"only {frac*100:.0f}% of its length lies on mesh edges"})
+    # M3: node pairs closer than the minimum spacing, and zero-length edges
+    close_pairs = _close_pairs(nodes_out, float(p.min_node_spacing))
+    for (na, nb, d) in close_pairs:
+        warnings.append({"kind": "NODE", "uid": f"nodes {na['local_uid']},{nb['local_uid']}",
+                         "reason": f"two nodes {d:.2f} in apart (minimum node spacing {p.min_node_spacing:g} in)",
+                         "x": round((na["x"] + nb["x"]) / 2, 1), "y": round((na["y"] + nb["y"]) / 2, 1)})
+    zero_edges = 0
+    for (a_, b_) in sorted(edges):
+        na, nb = nodes_out[a_ - 1], nodes_out[b_ - 1]
+        if math.hypot(na["x"] - nb["x"], na["y"] - nb["y"]) <= NODE_TOL:
+            zero_edges += 1
+            warnings.append({"kind": "ELEMENT", "uid": f"edge {a_},{b_}", "reason": "zero-length element edge",
+                             "x": round(na["x"], 1), "y": round(na["y"], 1)})
     # conformity: an edge used by one element must be on the outside boundary.
     boundary_edges_used = sum(1 for v in edges.values() if v == 1)
     over_shared = sum(1 for v in edges.values() if v > 2)
@@ -812,7 +940,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "status": "SUCCEEDED",
         "engine_version": ENGINE_VERSION,
         "rejection_reason": None,
-        "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_keep_fraction": p.min_keep_fraction,
+        "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids},
         "grid": {"x_lines": [round(v, 4) for v in xs], "y_lines": [round(v, 4) for v in ys]},
@@ -832,12 +960,96 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
             "edges_shared_by_3plus": over_shared,
             "boundary_edges": boundary_edges_used,
             "min_angle_deg": round(min_angle_all, 2),
+            "max_angle_deg": round(max_angle_all, 2),
+            "elements_outside_angle_band": out_of_band,
+            "close_node_pairs": len(close_pairs),
+            "zero_length_edges": zero_edges,
             "max_aspect": round(max_ratio_all, 3),
         },
         "validation_warnings": warnings,
     }
 
 
+def _close_pairs(nodes_out, spacing):
+    """
+    Every pair of output nodes closer than spacing: [(node a, node b, distance)].
+    Sorted by x and swept: a node is only compared with the ones whose x is
+    within spacing of it, so the cost is about n log n, not n squared.
+    """
+    if spacing <= 0:
+        return []
+    pts = sorted(nodes_out, key=lambda n: (n["x"], n["y"], n["local_uid"]))
+    out = []
+    for k, a in enumerate(pts):
+        for b in pts[k + 1:]:
+            if b["x"] - a["x"] >= spacing:
+                break
+            d = math.hypot(b["x"] - a["x"], b["y"] - a["y"])
+            if d < spacing:
+                out.append((a, b, d))
+    return out
+
+
+def suggest_column_exclusions(floor: dict, params: Params | None = None) -> list[dict]:
+    """
+    M5 on its own: the columns suggested for exclusion on this floor, without
+    meshing it. Same list that mesh_floor returns as suggested_column_exclusions.
+    """
+    p = params or Params()
+    pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
+    polys = []
+    for sh in sorted(floor["shells"], key=lambda r: str(r["uid"])):
+        if sh.get("section") in p.exclude_sections:
+            continue
+        xy = [pts[u] for u in (sh.get("vertices") or sh.get("corners")) if u in pts]
+        if len(xy) >= 3:
+            poly = Polygon(xy)
+            polys.append(poly if poly.is_valid else poly.buffer(0))
+    if not polys:
+        return []
+    return _suggest_exclusions(floor, p, unary_union(polys))
+
+
+def _suggest_exclusions(floor, p, domain):
+    """
+    M5: columns the engineer will probably leave out of the P3D model. A
+    SUGGESTION only - the mesher still meshes them unless the user switches
+    them off (exclude_column_uids).
+
+      - frames in an excluded column section (DriftRecorder): never real columns
+      - columns 60 to 200 in from a perimeter wall: the hand-made meshes drop
+        84% of these. A perimeter wall is a WALL whose midpoint is within 6 in of
+        the slab boundary.
+
+    OUT: [{uid, label, section, reason, distance}] sorted by uid; distance is in
+    from the perimeter wall (0 for a recorder frame).
+    """
+    boundary = domain.boundary
+    walls = []
+    for sg in sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"]))):
+        if sg["kind"] != "WALL":
+            continue
+        mid = Point((sg["x1"] + sg["x2"]) / 2, (sg["y1"] + sg["y2"]) / 2)
+        if boundary.distance(mid) <= 6.0:
+            walls.append(LineString([(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])]))
+    already = {str(u) for u in p.exclude_column_uids}
+    out = []
+    for c in sorted(floor.get("plan_columns", []), key=lambda c: str(c["uid"])):
+        if str(c["uid"]) in already:
+            continue
+        base = {"uid": c["uid"], "label": c.get("label"), "section": c.get("section")}
+        if c.get("section") in p.exclude_column_sections:
+            out.append({**base, "reason": f"{c.get('section')} frame - not a real column", "distance": 0.0})
+            continue
+        pt = Point(c["x"], c["y"])
+        d = min((w.distance(pt) for w in walls), default=None)
+        if d is not None and 60.0 <= d <= 200.0:
+            out.append({**base, "reason": f"{d:.0f} in from a perimeter wall (hand-made meshes drop most of these)",
+                        "distance": round(d, 1)})
+    return out
+
+
 def _rejected(reason: str) -> dict:
     return {"status": "REJECTED", "engine_version": ENGINE_VERSION, "rejection_reason": reason,
-            "nodes": [], "elements": [], "metrics": None, "validation_warnings": []}
+            "nodes": [], "elements": [], "metrics": None, "validation_warnings": [],
+            "suggested_column_exclusions": []}

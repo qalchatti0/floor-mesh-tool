@@ -65,6 +65,7 @@ class MeshParams(BaseModel):
     target_size: float = Field(400.0, gt=0, le=5000)
     snap_tol: float = Field(150.0, ge=0)
     wall_snap_tol: float = Field(40.0, ge=0)
+    min_node_spacing: float = Field(6.0, ge=0)
     min_keep_fraction: float = Field(0.5, gt=0, le=1)
     line_edits: list[LineEdit] = []
     exclude_sections: list[str] = []
