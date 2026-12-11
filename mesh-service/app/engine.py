@@ -30,6 +30,23 @@ mesh the P3D model actually ships, not a pure orthogonal grid):
                  slab's section and loads (point-in-polygon on the centroid),
                  then validate.
 
+GRID-BEND-1.7 (stacked rectangles: rules M13-M17, Qusay 2026-12-10)
+    - fair_lines (default on): after the claims, every grid line is walked; pinned nodes (owners and locked
+      nodes) stay, a free node between two pinned nodes moves onto the straight segment between them, a free
+      node past the last pinned node keeps that node's offset. Perpendicular coordinate only, every move through
+      _move_ok. This removes the chevron left when a column pulls ONE node and its neighbour stays on the old
+      coordinate (MESH_GAP_ANALYSIS_20261209 G2). Element count unchanged; rectangle share roughly doubles.
+    - outline_corners (default on): every vertex of the slab outline that turns >= CORNER_TURN, whatever the
+      edge direction, is harvested as a forced X and Y and claims one of its nearest 2 x 2 nodes (before 1.7
+      only the ends of axis-aligned edges did).
+    - kink_limit (default 0 = off): _move_ok refuses a band move that turns a line more than this. Measured: it
+      doubles the element count for little gain over fairing, so it stays an option.
+    - metrics (shape_metrics.py, same ruler as the hand mesh): kink_max_deg, kink_p95_deg, kinks_over_30,
+      kinks_over_45, edge_skew_p95_deg, edges_straight_share, rect_share, and the outline measured both ways
+      (outline_gap_pct, outline_over_pct, outline_widest_in) - the old area_error nets a gap against an
+      overhang. Each gap / overhang wider than OUTLINE_WARN_WIDTH gets an OUTLINE warning on the plan.
+    - tune.py scores straightness (M17).
+
 GRID-BEND-1.6 (opening growth input; 0 % = identical to 1.5)
     Params.opening_growth (percent, 0-20, default 0): each BARE axis-aligned side of an opening may move OUTWARD
     (the opening gets larger, never smaller) by up to that % of the opening's width (left / right sides) or depth
@@ -87,7 +104,9 @@ from shapely.geometry import Point, Polygon, LineString, box
 from shapely.ops import unary_union
 from shapely.prepared import prep
 
-ENGINE_VERSION = "grid-bend-1.6"
+from . import shape_metrics as sm
+
+ENGINE_VERSION = "grid-bend-1.7"
 
 AXIS_TOL = 0.01          # same value as the parser - one rule, two places is how they drift
 NODE_TOL = 0.01          # two nodes closer than this are the same node
@@ -105,6 +124,10 @@ SMOOTH_ACTIVE_W = 60.0   # only nodes touching a cell with a corner outside 30-1
 OPENING_BUF = 1.0        # a wall within this of the slab counts as on it; only the stretch beyond is 'over an opening'
 BOUNDARY_TOL = 0.01      # a node this close to the slab edge is "on the boundary" and may only slide along it
 CONVEX_SIN = 1e-3        # a corner whose sin(angle) is below this counts as straight (180 deg), i.e. NOT convex
+KINK_TARGET = 30.0       # M9 / M13: a mesh line should turn no more than this at a node (Qusay 2026-12-09)
+KINK_HARD = 45.0         # M9 / M13: ... and never more than this (hand mesh max 44.9 deg)
+OUTLINE_WARN_WIDTH = 12.0  # M16: a gap / overhang between mesh and slab outline wider than this gets a warning
+CORNER_TURN = 30.0       # M16: a slab outline vertex that turns at least this much is a corner: it gets its own lines and node
 
 # Priority of a forced coordinate when choosing which one a grid line sits on.
 # A wall line wins over a column: a column off the line only bends one node,
@@ -141,6 +164,17 @@ class Params:
     # grid-bend-1.6: bare sides of slab openings (interior holes) may move outward by up to this % of the
     # opening's width / depth. 0 = off, the output is identical to grid-bend-1.5. auto_tune never changes it.
     opening_growth: float = 0.0
+    # grid-bend-1.7 (rules M13-M16, "stacked rectangles"):
+    # kink_limit: while lines bend, a move that turns a mesh line more than this (deg) is refused unless it makes
+    # nothing worse - a column that would need a sharper bend gets its own line instead (more elements, straight
+    # lines). 0 = off (the 1.6 behaviour).
+    kink_limit: float = 0.0
+    # fair_lines: after the claims, free nodes between two pinned nodes of one line move onto the straight segment
+    # between them (perpendicular coordinate only), and beyond the last pinned node keep its offset - no chevrons.
+    fair_lines: bool = True
+    # outline_corners: every slab outline vertex that turns >= CORNER_TURN (diagonal and curved edges included, not
+    # only axis-aligned edges) forces grid lines and claims a node, so the mesh outline keeps the slab's shape.
+    outline_corners: bool = True
 
 
 # --------------------------------------------------------------------------
@@ -722,6 +756,97 @@ class Grid:
         self.lost_ctx: dict = {}        # lost feature -> what retry_lost needs to try it again
         self.lock_warn: list = []       # warnings from lock_chains inside assign_structure
         self.chains_first = True        # lock the chain lines before the columns claim (Params.chains_first)
+        self.kink_limit = 0.0           # M13: refuse a band move that turns a line more than this (0 = off)
+        self.active = None              # nodes of grid cells that touch the slab: only lines through them count for kinks
+
+    # ------------------------------------------------------------------
+    # M13 line kinks (grid-bend-1.7)
+    # ------------------------------------------------------------------
+    def _line_kink(self, nd, horiz):
+        """How far the grid line through nd turns there (deg, 0 = straight); 0 at a line end or off the slab."""
+        i, j = nd
+        a, b = ((i - 1, j), (i + 1, j)) if horiz else ((i, j - 1), (i, j + 1))
+        if a not in self.node or b not in self.node:
+            return 0.0
+        act = self.active
+        if act is not None and (nd not in act or a not in act or b not in act):
+            return 0.0
+        p, pa, pb = self.node[nd], self.node[a], self.node[b]
+        v1 = (pa[0] - p[0], pa[1] - p[1])
+        v2 = (pb[0] - p[0], pb[1] - p[1])
+        l1, l2 = math.hypot(*v1), math.hypot(*v2)
+        if l1 < 1e-9 or l2 < 1e-9:
+            return 180.0
+        c = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+        return 180.0 - math.degrees(math.acos(c))
+
+    def _kink_around(self, nd):
+        """The largest kink a move of nd can change: both lines at nd, and each neighbour's line through nd."""
+        i, j = nd
+        return max(self._line_kink(nd, True), self._line_kink(nd, False),
+                   self._line_kink((i - 1, j), True), self._line_kink((i + 1, j), True),
+                   self._line_kink((i, j - 1), False), self._line_kink((i, j + 1), False))
+
+    def fair_lines(self, sweeps=2):
+        """
+        M13 line fairing: walk every grid line; nodes that are pinned (an owner - column, wall end, slab corner - or
+        locked on this line's perpendicular coordinate) stay. A free node between two pinned nodes moves onto the
+        straight segment between them; a free node past the last pinned node takes that node's offset (the tail stays
+        straight and parallel). Only the perpendicular coordinate changes, every move goes through _move_ok, and a
+        refused move is tried at half the distance once. This removes the chevron a column leaves when it pulls ONE
+        node off a line and the free node next to it stays on the old coordinate.
+        OUT: number of nodes moved
+        """
+        moved = 0
+        act = self.active
+        for _ in range(sweeps):
+            for horiz in (True, False):
+                n_lines, n_along = (self.ny, self.nx) if horiz else (self.nx, self.ny)
+                base_arr = self.ys if horiz else self.xs
+                locked = self.y_locked if horiz else self.x_locked
+                pc = 1 if horiz else 0         # perpendicular coordinate index
+                ac = 0 if horiz else 1         # along coordinate index
+                for k in range(n_lines):
+                    seq = [((t, k) if horiz else (k, t)) for t in range(n_along)]
+                    runs, cur = [], []
+                    for nd in seq:
+                        if act is None or nd in act:
+                            cur.append(nd)
+                        elif cur:
+                            runs.append(cur)
+                            cur = []
+                    if cur:
+                        runs.append(cur)
+                    for run in runs:
+                        pins = [t for t, nd in enumerate(run) if nd in self.owner or nd in locked]
+                        if not pins:
+                            continue
+                        base = base_arr[k]
+                        for t, nd in enumerate(run):
+                            if nd in self.owner or nd in locked:
+                                continue
+                            left = max((q for q in pins if q < t), default=None)
+                            right = min((q for q in pins if q > t), default=None)
+                            if left is not None and right is not None:
+                                pa, pb = self.node[run[left]], self.node[run[right]]
+                                span = pb[ac] - pa[ac]
+                                f = (self.node[nd][ac] - pa[ac]) / span if abs(span) > 1e-9 else 0.5
+                                f = min(1.0, max(0.0, f))
+                                target = pa[pc] + f * (pb[pc] - pa[pc])
+                            else:
+                                q = left if left is not None else right
+                                target = base + (self.node[run[q]][pc] - base)
+                            old = self.node[nd][pc]
+                            if abs(target - old) <= NODE_TOL:
+                                continue
+                            for frac in (1.0, 0.5):
+                                v = old + frac * (target - old)
+                                xy = [self.node[nd][0], v] if horiz else [v, self.node[nd][1]]
+                                if self._move_ok(nd, xy[0], xy[1]):
+                                    self.node[nd] = xy
+                                    moved += 1
+                                    break
+        return moved
 
     def _cell_state(self, ci, cj):
         """(folded?, signed area, min angle, max angle) of one cell as it stands now."""
@@ -774,6 +899,15 @@ class Grid:
             if mx > MAX_ANGLE_HARD and (mx0 <= MAX_ANGLE_HARD or mx > mx0 + 1e-6):
                 ok = False
                 break
+        if ok and band and self.kink_limit > 0:
+            # M13: never turn a line past the limit; a move that makes nothing worse is fine
+            k_new = self._kink_around(nd)
+            if k_new > self.kink_limit:
+                self.node[nd] = old
+                k_old = self._kink_around(nd)
+                self.node[nd] = [x, y]
+                if k_new > k_old + 1e-6:
+                    ok = False
         if ok:
             for other in near:
                 ox, oy = self.node[other]
@@ -1236,12 +1370,23 @@ class Grid:
                 out.append((x, y))
         return out
 
-    def assign_corners(self, boundary_edges):
-        """Slab corners: nearest node only, never a new line. Best effort."""
+    def assign_corners(self, boundary_edges, outline_corners=()):
+        """Slab corners: nearest node only, never a new line. Best effort.
+        outline_corners (grid-bend-1.7, M16): corners of any edge direction; they may take any of the nearest
+        2 x 2 nodes, since their coordinates were harvested a line sits within the snap tolerance of each."""
         corners = sorted({(round(e[0], 4), round(e[1], 4)) for e in boundary_edges} |
                          {(round(e[2], 4), round(e[3], 4)) for e in boundary_edges})
         for x, y in corners:
             self._claim(x, y, "slab corner", [(nearest_index(self.xs, x), nearest_index(self.ys, y))])
+        done = set(corners)
+        for x, y in outline_corners:
+            if (round(x, 4), round(y, 4)) in done:
+                continue
+            i0, j0 = nearest_index(self.xs, x), nearest_index(self.ys, y)
+            cand = sorted(((abs(self.xs[i] - x) + abs(self.ys[j] - y), i, j)
+                           for i in (i0 - 1, i0, i0 + 1) for j in (j0 - 1, j0, j0 + 1)
+                           if 0 <= i < self.nx and 0 <= j < self.ny))
+            self._claim(x, y, "slab corner", [(i, j) for _, i, j in cand[:4]])
 
 
 def mesh_floor(floor: dict, params: Params | None = None) -> dict:
@@ -1334,6 +1479,10 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
         else:
             fy.append((y1, PRI_BOUNDARY, edge_tol(x1, y1, x2, y2)))
             fx.append((x1, PRI_BOUNDARY, s)); fx.append((x2, PRI_BOUNDARY, s))
+    outline_pts = _outline_corners(real_domain) if p.outline_corners else []
+    for x, y in outline_pts:
+        fx.append((x, PRI_BOUNDARY, s))
+        fy.append((y, PRI_BOUNDARY, s))
     minx, miny, maxx, maxy = real_domain.bounds
     # The overall extremes are exact: if one merged with a nearby wall end the
     # whole outer strip of the slab would be lost.
@@ -1380,6 +1529,8 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
             domain_boundary = domain.boundary
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
+        grid.active = _active_nodes(xs, ys, domain_prep)
+        grid.kink_limit = float(p.kink_limit)
         grid.col_on_edge = col_edge
         grid.min_spacing = float(p.min_node_spacing)
         grid.final_pass = attempt == MAX_PASSES - 1
@@ -1445,7 +1596,9 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     else:
         grid.lock_chains(chains, warnings)
     grid.assign_inner_ends(chains, radius=radius)
-    grid.assign_corners(boundary_edges)
+    grid.assign_corners(boundary_edges, outline_pts)
+    if p.fair_lines:
+        grid.fair_lines()
 
     # ---------------- 5. CLIP, then local repair ----------------
     keep = clip()
@@ -1506,6 +1659,35 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
                                 "total_grown_area": round(sum(o["grown_area"] for o in growth_report), 2)}
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
     return result
+
+
+def _outline_corners(domain):
+    """M16: vertices of the slab outline (outer rings and holes) that turn by at least CORNER_TURN deg."""
+    out = []
+    for poly in getattr(domain, "geoms", [domain]):
+        for ring in [poly.exterior] + list(poly.interiors):
+            pts = _clean_ring(list(ring.coords)[:-1])
+            n = len(pts)
+            if n < 3:
+                continue
+            for k in range(n):
+                p0, p1, p2 = pts[k - 1], pts[k], pts[(k + 1) % n]
+                a1 = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+                a2 = math.atan2(p2[1] - p1[1], p2[0] - p1[0])
+                turn = abs(math.degrees((a2 - a1 + math.pi) % (2 * math.pi) - math.pi))
+                if turn >= CORNER_TURN:
+                    out.append((p1[0], p1[1]))
+    return sorted(set(out))
+
+
+def _active_nodes(xs, ys, domain_prep):
+    """Nodes of the un-bent grid cells that touch the slab (lines elsewhere carry no element)."""
+    out = set()
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            if domain_prep.intersects(box(xs[i], ys[j], xs[i + 1], ys[j + 1])):
+                out.update(((i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)))
+    return out
 
 
 def _outer_ring(xs, ys, domain, domain_prep, keep_fraction):
@@ -1708,6 +1890,18 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
             zero_edges += 1
             warnings.append({"kind": "ELEMENT", "uid": f"edge {a_},{b_}", "reason": "zero-length element edge",
                              "x": round(na["x"], 1), "y": round(na["y"], 1)})
+    # grid-bend-1.7 M13-M16: line kinks, edge skew, rectangle share, and the outline measured both ways
+    xy_out = {n["local_uid"]: (n["x"], n["y"]) for n in nodes_out}
+    quads_out = [e["nodes"] for e in elements]
+    shape = sm.shape_summary(xy_out, quads_out)
+    target = area_domain if area_domain is not None else domain
+    om = sm.outline_match(target, xy_out, quads_out)
+    for what, pieces in (("slab not meshed", om["gaps"]), ("mesh beyond the slab edge", om["overhangs"])):
+        for pc in pieces:
+            if pc["width"] > OUTLINE_WARN_WIDTH:
+                warnings.append({"kind": "OUTLINE", "uid": f"{pc['x']:.0f},{pc['y']:.0f}",
+                                 "reason": f"{what}: {pc['area']:.0f} sq in, about {pc['width']:.0f} in wide - the mesh outline does not follow the slab here",
+                                 "x": round(pc["x"], 1), "y": round(pc["y"], 1)})
     # conformity: an edge used by one element must be on the outside boundary.
     boundary_edges_used = sum(1 for v in edges.values() if v == 1)
     over_shared = sum(1 for v in edges.values() if v > 2)
@@ -1742,6 +1936,10 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
             "close_node_pairs": len(close_pairs),
             "zero_length_edges": zero_edges,
             "max_aspect": round(max_ratio_all, 3),
+            **shape,
+            "outline_gap_pct": round(om["gap_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
+            "outline_over_pct": round(om["overhang_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
+            "outline_widest_in": round(max([pc["width"] for pc in om["gaps"] + om["overhangs"]] or [0.0]), 1),
         },
         "validation_warnings": warnings,
     }

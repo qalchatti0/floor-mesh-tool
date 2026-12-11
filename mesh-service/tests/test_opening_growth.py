@@ -57,8 +57,8 @@ def mesh_union(r):
 
 
 # ---------------------------------------------------------------- 0 % is grid-bend-1.5
-def test_the_version_is_1_6():
-    assert ENGINE_VERSION == "grid-bend-1.6"
+def test_the_version_is_1_7():
+    assert ENGINE_VERSION == "grid-bend-1.7"
 
 
 def test_the_parameter_defaults_to_zero_and_is_validated_0_to_20():
@@ -75,14 +75,25 @@ def digest(r):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def geom_digest(r):
+    blob = json.dumps({k: r[k] for k in ("status", "grid", "nodes", "elements")}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 @pytest.mark.parametrize("story", FLOORS)
-def test_zero_percent_is_identical_to_grid_bend_1_5_on_every_floor(story):
-    """The golden digests were taken from the grid-bend-1.5 code (c67a1d2): auto_tune at defaults, grid + nodes +
-    elements + metrics + warnings. 0 % must reproduce every one of them bit for bit."""
+def test_zero_percent_with_1_7_off_is_identical_to_grid_bend_1_5_on_every_floor(story, monkeypatch):
+    """Golden geometry digests (grid + nodes + elements) from the grid-bend-1.5 code (c67a1d2), auto_tune at
+    defaults. With the 1.7 additions switched off (no line fairing, no outline corners, no kink terms in the
+    tune score) and 0 % growth the mesh must be the same bit for bit. (1.7 added metrics and OUTLINE warnings,
+    so those are no longer in the digest.)"""
+    import app.tune as tune
+    monkeypatch.setattr(tune, "KINK_COST", 0)
+    monkeypatch.setattr(tune, "KINK_HARD_COST", 0)
     with open(os.path.join(HERE, "golden_grid_bend_1_5.json")) as f:
-        golden = json.load(f)["sha256_of_auto_tune_default"]
-    assert digest(tuned(story)) == golden[story]
-    assert not any(w["kind"] == "OPENING" for w in tuned(story)["validation_warnings"])
+        golden = json.load(f)["sha256_geometry_of_auto_tune_default"]
+    r = tune.auto_tune(load("gravity", story), Params(fair_lines=False, outline_corners=False))
+    assert geom_digest(r) == golden[story]
+    assert not any(w["kind"] == "OPENING" for w in r["validation_warnings"])
 
 
 def test_floors_without_an_opening_cannot_change_at_any_percentage():

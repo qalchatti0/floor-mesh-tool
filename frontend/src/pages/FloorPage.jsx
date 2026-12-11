@@ -102,6 +102,17 @@ export default function FloorPage() {
     }
   }
 
+  // Undo mesh: back to the bare floor. Nothing is deleted - the runs stay in the history and can be
+  // selected again; with no run selected the next Run mesh has no parent and no inherited line edits.
+  function undoMesh() {
+    setSelectedId(null)
+    setRun(null)
+    setPending([])
+    setEditAxis(null)
+    setCompare(null)
+    setCompareIds([])
+  }
+
   async function deleteRun(r) {
     if (!window.confirm(`Delete run #${r.id}?`)) return
     await api.deleteRun(r.id).catch((e) => setError(e.message))
@@ -143,6 +154,9 @@ export default function FloorPage() {
                          inherited={inherited} />
           <button className="primary" onClick={startRun} disabled={busy}>
             {busy ? (autoTune ? 'Searching settings…' : 'Meshing…') : allEdits.length ? `Re-run with ${allEdits.length} line edit(s)` : 'Run mesh'}
+          </button>
+          <button onClick={undoMesh} disabled={busy || !run} title="Show the floor without any mesh. Runs stay in the history; the next Run mesh starts fresh (no line edits, no parent run).">
+            Undo mesh (start fresh)
           </button>
           {error && <p className="error-inline">{error}</p>}
           <RunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId}

@@ -36,15 +36,17 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
       </fieldset>
       {/* not part of the density search: the engine keeps this value whether or not auto-tune is on */}
       <fieldset disabled={disabled} className="params">
-        <label htmlFor="opening_growth">Opening growth (%)</label>
-        <input id="opening_growth" name="opening_growth" type="number" min="0" max="20" step="1" value={value.opening_growth} onChange={handleChange} />
+        <label htmlFor="opening_growth">Opening tolerance (%)</label>
+        <input id="opening_growth" name="opening_growth" type="number" min="0" max="20" step="1" value={value.opening_growth} onChange={handleChange}
+               title="How far a bare opening side may move outward (% of the opening width / depth) so an existing grid line can form its edge. 0 = openings exactly as drawn." />
+        <small className="muted">0 = openings exactly as drawn. Up to 20 % larger lets a grid line form the edge.</small>
       </fieldset>
       <label className="check">
         <input type="checkbox" name="exclude_drift" checked={value.exclude_drift} onChange={handleChange} disabled={disabled} />
         Ignore DriftRecorder frames (not real columns)
       </label>
       {!autoTune && invalid && <p className="error-inline">s must be less than half of h.</p>}
-      {badGrowth && <p className="error-inline">Opening growth must be between 0 and 20 %.</p>}
+      {badGrowth && <p className="error-inline">Opening tolerance must be between 0 and 20 %.</p>}
     </div>
   )
 }

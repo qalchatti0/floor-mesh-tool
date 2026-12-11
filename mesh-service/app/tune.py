@@ -23,8 +23,10 @@ THE RULES A CANDIDATE MUST PASS (all measured on the output):
     - no element corner sharper than MIN_ANGLE or flatter than MAX_ANGLE (M2)
     - no two nodes closer than the minimum node spacing, no zero-length edge (M3)
 
-SCORE among the survivors: fewest elements outside the 30-150 deg angle band,
-then fewest elements, then the largest smallest angle.
+SCORE among the survivors (grid-bend-1.7): whether more than 5 % of elements sit outside the 30-150 deg band,
+then fewest elements plus KINK_COST per line turning more than KINK_TARGET (30 deg) and KINK_HARD_COST more per
+line turning more than KINK_HARD (45 deg, rule M13) - a few extra elements are worth a straighter mesh (Qusay 2026-12-10:
+"ok to add shell elements to make things more uniform") - then band count, then the largest smallest angle.
 If none survive, the least-bad one is returned with its broken rules listed -
 the search never hides a failure.
 """
@@ -41,6 +43,8 @@ BAND_SHARE = 0.05   # up to 5% of elements may sit outside 30-150 deg before ele
 
 SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
 SNAP_FRACTIONS = [0.3, 0.375, 0.45]
+KINK_COST = 2       # elements one line kink over 30 deg is worth in the score (M13)
+KINK_HARD_COST = 6  # ... and one over 45 deg (on top of KINK_COST)
 
 
 def broken_rules(m: dict) -> list[str]:
@@ -101,11 +105,15 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
             # A strict "fewest out-of-band first" doubles the element count for a
             # handful of 150-160 deg corners, which the hand mesh does not do.
             over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
-            score = (broken_count(m), over, m["element_count"], m["elements_outside_angle_band"], -m["min_angle_deg"])
+            score = (broken_count(m), over,
+                     m["element_count"] + KINK_COST * m.get("kinks_over_30", 0) + KINK_HARD_COST * m.get("kinks_over_45", 0),
+                     m["elements_outside_angle_band"], -m["min_angle_deg"])
             trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "chains_first": first,
                            "element_count": m["element_count"],
                            "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
                            "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
+                           "kinks_over_30": m.get("kinks_over_30", 0), "kinks_over_45": m.get("kinks_over_45", 0),
+                           "rect_share": m.get("rect_share"),
                            "broken_rules": broken})
             if best is None or score < best[0]:
                 best = (score, p, r)
