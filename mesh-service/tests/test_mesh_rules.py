@@ -298,7 +298,7 @@ def test_smoothing_leaves_a_fully_locked_node_alone():
 
 def test_smooth_can_be_switched_off(rect_floor):
     r = mesh_floor(rect_floor, Params(target_size=300, snap_tol=100, wall_snap_tol=20, smooth=False))
-    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.7"
+    assert r["status"] == "SUCCEEDED" and r["engine_version"] == "grid-bend-1.8"
 
 
 # ---------------------------------------------------------------- walls on mesh edges (grid-bend-1.4)

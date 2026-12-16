@@ -57,8 +57,8 @@ def mesh_union(r):
 
 
 # ---------------------------------------------------------------- 0 % is grid-bend-1.5
-def test_the_version_is_1_7():
-    assert ENGINE_VERSION == "grid-bend-1.7"
+def test_the_version_is_1_8():
+    assert ENGINE_VERSION == "grid-bend-1.8"
 
 
 def test_the_parameter_defaults_to_zero_and_is_validated_0_to_20():
@@ -83,15 +83,16 @@ def geom_digest(r):
 @pytest.mark.parametrize("story", FLOORS)
 def test_zero_percent_with_1_7_off_is_identical_to_grid_bend_1_5_on_every_floor(story, monkeypatch):
     """Golden geometry digests (grid + nodes + elements) from the grid-bend-1.5 code (c67a1d2), auto_tune at
-    defaults. With the 1.7 additions switched off (no line fairing, no outline corners, no kink terms in the
+    defaults. With the 1.7 and 1.8 additions switched off (no line fairing, no outline corners, no v4 flags, no kink terms in the
     tune score) and 0 % growth the mesh must be the same bit for bit. (1.7 added metrics and OUTLINE warnings,
     so those are no longer in the digest.)"""
     import app.tune as tune
     monkeypatch.setattr(tune, "KINK_COST", 0)
     monkeypatch.setattr(tune, "KINK_HARD_COST", 0)
+    monkeypatch.setattr(tune, "NEW_HARD_CHECKS", False)   # the 1.8 hard checks are not part of the 1.5 rule set
     with open(os.path.join(HERE, "golden_grid_bend_1_5.json")) as f:
         golden = json.load(f)["sha256_geometry_of_auto_tune_default"]
-    r = tune.auto_tune(load("gravity", story), Params(fair_lines=False, outline_corners=False))
+    r = tune.auto_tune(load("gravity", story), Params(fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False))
     assert geom_digest(r) == golden[story]
     assert not any(w["kind"] == "OPENING" for w in r["validation_warnings"])
 
@@ -203,7 +204,8 @@ def add_columns(floor, xy):
 
 # columns 3 in outside the hole's left and right sides: grid lines at x = 397 and 603 already exist
 UNIT_COLS = [(397.0, 300.0), (397.0, 500.0), (603.0, 300.0), (603.0, 500.0), (100.0, 100.0), (1100.0, 100.0), (100.0, 700.0), (1100.0, 700.0)]
-UNIT = Params(target_size=300.0, snap_tol=100.0, wall_snap_tol=20.0)
+# pre-1.8 behaviour pinned: hole_tight (1.8) gives every opening side its own line within 12 in, so there is nothing left to grow
+UNIT = Params(target_size=300.0, snap_tol=100.0, wall_snap_tol=20.0, hole_tight=0.0, line_merge=False, post_passes=False)
 
 
 def test_a_hole_three_inches_off_existing_grid_lines_grows_to_them_at_20_percent_and_not_at_0():

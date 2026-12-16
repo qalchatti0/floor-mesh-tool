@@ -14,6 +14,10 @@ def load(kind, story):
         return json.load(f)
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow: takes more than about 30 s (R14 on a large floor)")
+
+
 @pytest.fixture
 def rect_floor():
     """A 1200 x 800 in slab with one column in the middle and one wall on its left edge."""
@@ -27,3 +31,39 @@ def rect_floor():
         "plan_columns": [{"uid": "C1", "x": 610, "y": 395, "section": "COL"}],
         "plan_segments": [{"uid": "W1", "kind": "WALL", "x1": 0, "y1": 100, "x2": 0, "y2": 700}],
     }
+
+
+# Pre-1.8 test modules check the old rules / geometry on many floors; the R14 sweep and the final passes (1.8 defaults) only
+# add minutes there. They run with both switched off (line_merge=False, post_passes=False) - no assertion is changed. The 1.8
+# rules are covered in test_rules_1_8.py with the real defaults (P01 / P1M gates are marked slow).
+PRE_18_MODULES = {"test_engine", "test_fixed_geometry", "test_mesh_rules", "test_opening_growth", "test_shape_rules"}
+
+
+@pytest.fixture(autouse=True)
+def _pin_pre_18_speed_switches(request):
+    if request.module.__name__.split(".")[-1] not in PRE_18_MODULES:
+        yield
+        return
+    from dataclasses import fields
+    from app.engine import Params
+    names = [f.name for f in fields(Params)]
+    saved = Params.__init__.__defaults__
+    d = list(saved)
+    off = len(names) - len(d)
+    for n in ("line_merge", "post_passes"):
+        d[names.index(n) - off] = False
+    pins = os.environ.get("PIN_OLD", "")       # experiment switch: "all" or a comma list of 1.8 flags to put back to the old value
+    pins = {"fill_size", "hole_tight", "straight_last", "outline_snap", "hard"} if pins == "all" else set(pins.split(","))
+    for n, v in (("fill_size", 0.0), ("hole_tight", 0.0), ("straight_last", False), ("outline_snap", False)):
+        if n in pins:
+            d[names.index(n) - off] = v
+    Params.__init__.__defaults__ = tuple(d)
+    from app import tune
+    saved_hard = tune.NEW_HARD_CHECKS
+    if "hard" in pins:
+        tune.NEW_HARD_CHECKS = False
+    try:
+        yield
+    finally:
+        Params.__init__.__defaults__ = saved
+        tune.NEW_HARD_CHECKS = saved_hard

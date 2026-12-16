@@ -1,0 +1,388 @@
+"""
+post.py - the final passes on a finished mesh (grid-bend-1.8, ported from the v4b prototype post_v4.py).
+
+Input is (xy, quads) straight from engine._grid_to_mesh; the engine measures the result again afterwards.
+Rule M0 holds throughout: a column, wall, beam, opening or slab corner never moves and is never dropped. Only free mesh
+nodes move; a node on a wall / beam / slab edge slides only along its own segment. Every pass keeps a change only if
+tune.hard_checks (the one hard-check function) does not get worse: no more broken things, and no kind of broken rule that
+was not already there.
+
+    a. core slab    Params.mesh_core_slab. A core = a face of the closed wall / beam polygonization smaller than 15 % of the
+                    slab area (touching faces are one core). OFF: the slab elements of a core that holds NO wall, beam
+                    or column are removed; a core with anything inside keeps its slab. ON: nothing is removed; the unmeshed
+                    rim between an opening and the core walls is not counted as an outline gap (see shape_metrics.outline_match).
+    b. collapse     remove a whole strip (chord) of quads narrower than 0.75 x max_side, narrowest first; elements on the
+                    mesh boundary may keep sides up to edge_max_side, interior ones max_side.
+    c. widen        Params.widen: slide free nodes to widen strips narrower than Params.min_strip.
+"""
+from __future__ import annotations
+
+import collections
+import math
+
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import polygonize, unary_union
+
+from . import shape_metrics as sm
+from .tune import broken_count, broken_kinds, broken_profile, profile_no_worse
+
+
+def _over(poly, holes):
+    from .engine import over_opening       # late import: engine imports this module lazily
+    return over_opening(poly, holes)
+
+CORE_SHARE = 0.15        # a core is a wall / beam loop smaller than this share of the slab area
+COLLAPSE_FRAC = 0.75     # a strip is a collapse candidate when narrower than this x max_side
+EXTRA_KINKS_PER_STRIP = 2   # a collapse may add this many all-node kinks over 30 deg
+WIDTH_WEIGHT = 4.0       # widen cost terms (prototype settings)
+SQUARE_WEIGHT = 12.0
+SQUARE_FREE_DEG = 4.0
+WIDEN_STEPS = (48.0, 24.0, 12.0, 6.0)
+WIDEN_ROUNDS = 1         # the prototype widens once; more rounds only repeat the sweeps
+SEG_TOL = 0.5            # a node this close to a wall / outline segment is on it
+END_TOL = 1.0            # ... to its end point: fixed
+COL_TOL = 0.5            # ... to a column: fixed
+MAX_COLLAPSES = 60       # strip-collapse restarts per floor (each restart re-ranks every chord)
+
+
+# ---------------------------------------------------------------- scoring
+def _score(measure, params, xy, quads, target, rim):
+    m = measure(xy, quads, target, rim)
+    return {"m": m, "count": broken_count(m, params), "kinds": broken_kinds(m, params), "profile": broken_profile(m, params)}
+
+
+def _no_worse(new, cur):
+    """No more broken things in total AND none of the hard rules more broken than before (a trade between two rules is refused)."""
+    return new["count"] <= cur["count"] and profile_no_worse(new["profile"], cur["profile"])
+
+
+def compact(xy, quads):
+    """Renumber the nodes in use 1..n (in order of first use). Returns (xy, quads, old id -> new id)."""
+    ids = {}
+    for q in quads:
+        for u in q:
+            if u not in ids:
+                ids[u] = len(ids) + 1
+    return {ids[u]: tuple(xy[u]) for u in ids}, [[ids[u] for u in q] for q in quads], ids
+
+
+# ---------------------------------------------------------------- cores
+def find_cores(segs, domain, cols=()):
+    """Cores = faces of the closed wall / beam polygonization smaller than CORE_SHARE of the slab, touching faces merged.
+    Returns [{"poly", "inner": True when a wall, beam or column lies inside it (not on its boundary)}]."""
+    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
+    lines = [l for l in lines if l.length > 0]
+    if not lines or domain.is_empty:
+        return []
+    faces = [f for f in polygonize(unary_union(lines)) if f.area < CORE_SHARE * domain.area]
+    if not faces:
+        return []
+    merged = unary_union(faces)
+    out = []
+    for poly in getattr(merged, "geoms", [merged]):
+        inside = poly.buffer(-0.5)
+        inner = any(l.intersection(inside).length > 1.0 for l in lines) or \
+            any(inside.contains(Point(c["x"], c["y"])) for c in cols)
+        out.append({"poly": poly, "inner": inner})
+    return out
+
+
+def _remove_cores(xy, quads, cores):
+    """Drop the elements whose representative point lies in a core that has nothing inside it."""
+    empty = [c["poly"] for c in cores if not c["inner"]]
+    if not empty:
+        return quads, None
+    gone = unary_union(empty)
+    keep = []
+    for q in quads:
+        if not gone.contains(Polygon([xy[u] for u in q]).representative_point()):
+            keep.append(q)
+    return keep, gone
+
+
+# ---------------------------------------------------------------- where a node may go
+class Geo:
+    """Where a node may go: kind(p) = (rank, tangent); 3 column, 2 fixed point, 1 slides along tangent, 0 free."""
+
+    def __init__(self, cols, segs, domain):
+        self.cols = [(c["x"], c["y"]) for c in cols]
+        self.segs = []
+        self.ends = []
+        for g in segs:
+            a, b = (g["x1"], g["y1"]), (g["x2"], g["y2"])
+            if a != b:
+                self.segs.append(LineString([a, b]))
+                self.ends += [a, b]
+        for poly in getattr(domain, "geoms", [domain]):
+            for ring in [poly.exterior] + list(poly.interiors):
+                cs = list(ring.coords)[:-1]
+                for i, q in enumerate(cs):
+                    self.segs.append(LineString([q, cs[(i + 1) % len(cs)]]))
+                    a, b = cs[i - 1], cs[(i + 1) % len(cs)]
+                    t = math.atan2(b[1] - q[1], b[0] - q[0]) - math.atan2(q[1] - a[1], q[0] - a[0])
+                    if abs(math.degrees((t + math.pi) % (2 * math.pi) - math.pi)) >= 10:
+                        self.ends.append(q)
+        self._cache = {}
+
+    @staticmethod
+    def _tangent(g):
+        (x1, y1), (x2, y2) = g.coords[0], g.coords[-1]
+        n = math.hypot(x2 - x1, y2 - y1)
+        if abs(x2 - x1) <= 0.01:          # an axis-aligned segment slides exactly along its axis
+            return (0.0, 1.0 if y2 >= y1 else -1.0)
+        if abs(y2 - y1) <= 0.01:
+            return (1.0 if x2 >= x1 else -1.0, 0.0)
+        return ((x2 - x1) / n, (y2 - y1) / n)
+
+    def kind(self, p):
+        key = (round(p[0], 4), round(p[1], 4))
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit
+        out = self._kind(p)
+        self._cache[key] = out
+        return out
+
+    def _kind(self, p):
+        if any(math.dist(p, c) <= COL_TOL for c in self.cols):
+            return 3, None
+        if any(math.dist(p, c) <= END_TOL for c in self.ends):
+            return 2, None
+        tan = []
+        P = Point(p)
+        for g in self.segs:
+            if g.distance(P) <= SEG_TOL:
+                t = self._tangent(g)
+                if all(abs(t[0] * u[1] - t[1] * u[0]) > 0.05 for u in tan):
+                    tan.append(t)
+        if not tan:
+            return 0, None
+        return (1, tan[0]) if len(tan) == 1 else (2, None)
+
+
+def _boundary_nodes(elems):
+    cnt = collections.Counter(frozenset((e[i], e[i - 1])) for e in elems for i in range(len(e)))
+    return {n for k, v in cnt.items() if v == 1 for n in k}
+
+
+# ---------------------------------------------------------------- b. strip collapse
+def _chords(elems):
+    """Every chord of quads: the set of opposite-edge 'rungs' you reach by crossing quads, and the quads crossed."""
+    owner = collections.defaultdict(list)
+    for i, e in enumerate(elems):
+        for k in range(4):
+            owner[frozenset((e[k], e[(k + 1) % 4]))].append(i)
+    seen, out = set(), []
+    for start in sorted(owner, key=sorted):
+        if start in seen:
+            continue
+        rungs, quads, stack = [], set(), [start]
+        seen.add(start)
+        while stack:
+            r = stack.pop()
+            rungs.append(r)
+            for i in owner[r]:
+                quads.add(i)
+                e = elems[i]
+                for k in range(4):
+                    if frozenset((e[k], e[(k + 1) % 4])) == r:
+                        o = frozenset((e[(k + 2) % 4], e[(k + 3) % 4]))
+                        if o not in seen:
+                            seen.add(o)
+                            stack.append(o)
+        out.append((rungs, quads))
+    return out
+
+
+def _collapse_one(pts, elems, p, geo, cur, judge):
+    cand = []
+    for rungs, quads in _chords(elems):
+        ln = [math.dist(pts[a], pts[b]) for a, b in map(sorted, rungs)]
+        cand.append((round(sum(ln) / len(ln), 2), sorted(tuple(sorted(r)) for r in rungs), quads))
+    cand.sort(key=lambda c: c[:2])
+    for width, rungs, quads in cand:
+        if width > p.max_side * COLLAPSE_FRAC:
+            break
+        newp, rep, ok = dict(pts), {}, True
+        for a, b in rungs:
+            if a in rep or b in rep:
+                ok = False
+                break
+            (ka, _), (kb, _) = geo.kind(pts[a]), geo.kind(pts[b])
+            if ka >= 2 and kb >= 2:
+                ok = False
+                break
+            if kb > ka:
+                a, b, ka, kb = b, a, kb, ka
+            if ka == kb:
+                newp[a] = ((pts[a][0] + pts[b][0]) / 2, (pts[a][1] + pts[b][1]) / 2)
+            rep[b] = a
+        if not ok:
+            continue
+        new = [[rep.get(n, n) for n in e] for i, e in enumerate(elems) if i not in quads]
+        if not new or any(len(set(e)) != 4 for e in new):
+            continue
+        if any(not Polygon([newp[n] for n in e]).is_valid for e in new):
+            continue
+        st = judge(newp, new)
+        if _no_worse(st, cur) and st["m"]["kinks_all_over_30"] <= cur["m"]["kinks_all_over_30"] + EXTRA_KINKS_PER_STRIP:
+            used = {n for e in new for n in e}
+            return {n: newp[n] for n in used}, new, st, rep
+    return None
+
+
+# ---------------------------------------------------------------- c. widen
+def _widen(pts, elems, p, geo, holes, sweeps=25):
+    pts = dict(pts)
+    passes = sm.kink_passes(pts, elems)[0]
+    near_e, near_k = collections.defaultdict(list), collections.defaultdict(list)
+    for i, e in enumerate(elems):
+        for n in e:
+            near_e[n].append(i)
+    trip = []
+    for ps in passes:
+        ka, kb = ps["edges"]
+        n = ps["node"]
+        t = (n, ka[0] if ka[1] == n else ka[1], kb[0] if kb[1] == n else kb[1])
+        for m in set(t):
+            near_k[m].append(len(trip))
+        trip.append(t)
+    bnodes = _boundary_nodes(elems)
+    w_min = float(p.min_strip)
+
+    def covers(n):
+        """How many elements around node n cover an opening (study R13). A move may never raise this."""
+        if not holes:
+            return 0
+        return sum(1 for i in near_e[n] if _over(Polygon([pts[m] for m in elems[i]]), holes))
+
+    def cost(n):
+        c = 0.0
+        for i in near_e[n]:
+            q = [pts[m] for m in elems[i]]
+            side = [math.dist(q[k], q[(k + 1) % 4]) for k in range(4)]
+            wa, wb = (side[0] + side[2]) / 2, (side[1] + side[3]) / 2
+            short = min(wa, wb)
+            c += WIDTH_WEIGHT * (max(0.0, w_min - short) / w_min) ** 2 + 0.3 * max(0.0, max(wa, wb) / max(short, 1.0) - 2.5)
+            lim = p.edge_max_side if bnodes.intersection(elems[i]) else p.max_side
+            c += sum(100 + x - lim for x in side if x > lim)
+            turn = []
+            for k in range(4):
+                a, b, d = q[k - 1], q[k], q[(k + 1) % 4]
+                v1, v2 = (a[0] - b[0], a[1] - b[1]), (d[0] - b[0], d[1] - b[1])
+                ang = math.degrees(math.acos(max(-1, min(1, (v1[0] * v2[0] + v1[1] * v2[1]) / (math.hypot(*v1) * math.hypot(*v2) + 1e-12)))))
+                turn.append((b[0] - a[0]) * (d[1] - b[1]) - (b[1] - a[1]) * (d[0] - b[0]))
+                c += SQUARE_WEIGHT * (max(0.0, abs(ang - 90) - SQUARE_FREE_DEG) / 30) ** 2 + (100 if ang < 32 or ang > 148 else 0)
+            if not (all(t > 0 for t in turn) or all(t < 0 for t in turn)):
+                c += 1e4
+        for j in near_k[n]:
+            m, a, b = trip[j]
+            vin = (pts[m][0] - pts[a][0], pts[m][1] - pts[a][1])
+            vout = (pts[b][0] - pts[m][0], pts[b][1] - pts[m][1])
+            t = abs(sm._turn_deg(vin, vout))
+            if t >= sm.CORNER_TURN and a in bnodes and b in bnodes and m in bnodes:
+                continue                      # slab corner
+            c += (max(0.0, t - 8) / 20) ** 2 + (20 if t > 44 else 0)
+        return c
+
+    kinds = {n: geo.kind(pts[n]) for n in pts}
+    own = {n: [g for g in geo.segs if g.distance(Point(pts[n])) <= SEG_TOL] for n in pts if kinds[n][0] == 1}   # the segments a sliding node stays on
+    for step in WIDEN_STEPS:
+        for _ in range(sweeps):
+            moved = False
+            for n in sorted(pts):
+                k, t = kinds[n]
+                if k >= 2 or (k == 0 and n in bnodes):
+                    continue
+                dirs = [t, (-t[0], -t[1])] if k == 1 else [(0, 1), (0, -1), (1, 0), (-1, 0)]
+                p0, c0, o0 = pts[n], cost(n), covers(n)
+                for dx, dy in dirs:
+                    q = (p0[0] + step * dx, p0[1] + step * dy)
+                    if k == 1 and not any(g.distance(Point(q)) <= SEG_TOL for g in own[n]):
+                        continue
+                    pts[n] = q
+                    o1 = covers(n)
+                    if o1 > o0:               # hard refusal: no move makes an element cover an opening
+                        pts[n] = p0
+                        continue
+                    c1 = cost(n)
+                    if c1 < c0 - 0.02:
+                        c0, p0, o0, moved = c1, q, o1, True
+                    else:
+                        pts[n] = p0
+            if not moved:
+                break
+    return pts
+
+
+def strip_widths(xy, quads):
+    """Narrowest mean opposite-side width of every element."""
+    out = []
+    for e in quads:
+        side = [math.dist(xy[e[k]], xy[e[(k + 1) % 4]]) for k in range(4)]
+        out.append(min((side[0] + side[2]) / 2, (side[1] + side[3]) / 2))
+    return out
+
+
+# ---------------------------------------------------------------- the passes
+def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnings):
+    """
+    The final passes in order a, b, c. measure(xy, quads, target_domain, rim_cores) -> the metrics of any mesh
+    (engine.measure_mesh through a renumbering wrapper). original = ids of the input-feature nodes (columns, wall ends, slab
+    corners). Returns (xy, quads, original, target_domain, info); xy / quads / original are renumbered 1..n, original by
+    identity (a node that started on an input point stays one; such nodes never move).
+    """
+    info = {"core_elements_removed": 0, "strips_collapsed": 0, "widened": False, "cores": 0, "cores_without_inner_walls": 0}
+    target = area_domain if area_domain is not None else domain
+    xy = dict(xy)
+    quads = [list(q) for q in quads]
+    cores = find_cores(segs, domain, cols)
+    info["cores"] = len(cores)
+    info["cores_without_inner_walls"] = sum(1 for c in cores if not c["inner"])
+    rim = unary_union([c["poly"] for c in cores]) if cores else None
+
+    def judge(pts, els, tgt=None):
+        return _score(measure, p, pts, els, tgt if tgt is not None else target, rim)
+
+    cur = judge(xy, quads)
+
+    # a. core slab
+    if not p.mesh_core_slab:
+        kept, gone = _remove_cores(xy, quads, cores)
+        if gone is not None and len(kept) < len(quads):
+            new_target = target.difference(gone)
+            st = judge(xy, kept, new_target)
+            info["core_elements_removed"] = len(quads) - len(kept)
+            if not _no_worse(st, cur):
+                warnings.append({"kind": "CORE", "uid": "-",
+                                 "reason": "removing the slab inside the cores leaves: " + ", ".join(sorted(st["kinds"] - cur["kinds"]) or ["more broken things"])})
+            quads, target, cur = kept, new_target, st
+
+    geo = Geo(cols, segs, target)
+
+    # b. strip collapse
+    original = set(original)
+    while info["strips_collapsed"] < MAX_COLLAPSES:
+        r = _collapse_one(xy, quads, p, geo, cur, judge)
+        if not r:
+            break
+        xy, quads, cur, rep = r
+        original = {rep.get(n, n) for n in original}
+        info["strips_collapsed"] += 1
+
+    # c. widen
+    if p.widen:
+        from .engine import real_openings
+        holes = real_openings(domain)
+        for _ in range(WIDEN_ROUNDS):
+            w = _widen(xy, quads, p, geo, holes)
+            if all(w[n] == xy[n] for n in w):
+                break
+            st = judge(w, quads)
+            if not _no_worse(st, cur):
+                break
+            info["widened"] = True
+            xy, cur = w, st
+    xy, quads, ids = compact(xy, quads)
+    original = {ids[n] for n in original if n in ids}
+    return xy, quads, original, target, info

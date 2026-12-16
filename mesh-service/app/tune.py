@@ -32,13 +32,17 @@ the search never hides a failure.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
-from .engine import Params, mesh_floor
+from .engine import MAX_ASPECT, Params, mesh_floor
 
 AREA_TOL = 0.015
 MIN_ANGLE = 20.0
 MAX_ANGLE = 165.0
+GAP_WIDTH_MAX = 12.0     # a piece of unmeshed slab wider than this (inscribed, in) breaks the outline rule
+OUTLINE_PCT_MAX = 0.05   # unmeshed slab (rims inside cores excluded) / mesh beyond the slab, % of the slab area each
+NEW_HARD_CHECKS = True   # False = the pre-1.8 rule set (kinks over 45 / aspect / side limits not checked); golden tests pin this
 BAND_SHARE = 0.05   # up to 5% of elements may sit outside 30-150 deg before element count stops winning
 
 SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
@@ -47,80 +51,167 @@ KINK_COST = 2       # elements one line kink over 30 deg is worth in the score (
 KINK_HARD_COST = 6  # ... and one over 45 deg (on top of KINK_COST)
 
 
-def broken_rules(m: dict) -> list[str]:
+def hard_items(m: dict, params: Params | None = None) -> list[tuple[str, int, str]]:
+    """The hard rules a mesh breaks, as (kind, how many things, text). The one place the rules are written down."""
+    params = params or Params()
     out = []
     if m["columns_on_node"] < m["columns_total"]:
-        out.append(f"{m['columns_total'] - m['columns_on_node']} column(s) not on a node")
+        n = m["columns_total"] - m["columns_on_node"]
+        out.append(("columns", n, f"{n} column(s) not on a node"))
     if m["segments_fully_on_edges"] < m["segments_total"]:
-        out.append(f"{m['segments_total'] - m['segments_fully_on_edges']} wall/beam(s) not fully on mesh edges")
+        n = m["segments_total"] - m["segments_fully_on_edges"]
+        out.append(("walls", n, f"{n} wall/beam(s) not fully on mesh edges"))
     if m["bad_elements"]:
-        out.append(f"{m['bad_elements']} inverted/non-convex element(s)")
+        out.append(("bad_elements", m["bad_elements"], f"{m['bad_elements']} inverted/non-convex element(s)"))
     if abs(m["area_error"]) > AREA_TOL:
-        out.append(f"area off by {m['area_error'] * 100:.1f}%")
+        out.append(("area", 1, f"area off by {m['area_error'] * 100:.1f}%"))
     if m["min_angle_deg"] < MIN_ANGLE:
-        out.append(f"sharpest corner {m['min_angle_deg']:.0f} deg")
+        out.append(("min_angle", 1, f"sharpest corner {m['min_angle_deg']:.0f} deg"))
     if m["max_angle_deg"] > MAX_ANGLE:
-        out.append(f"flattest corner {m['max_angle_deg']:.0f} deg")
+        out.append(("max_angle", 1, f"flattest corner {m['max_angle_deg']:.0f} deg"))
     if m["close_node_pairs"]:
-        out.append(f"{m['close_node_pairs']} node pair(s) closer than the minimum node spacing")
+        out.append(("close_nodes", m["close_node_pairs"], f"{m['close_node_pairs']} node pair(s) closer than the minimum node spacing"))
     if m["zero_length_edges"]:
-        out.append(f"{m['zero_length_edges']} zero-length edge(s)")
+        out.append(("zero_edges", m["zero_length_edges"], f"{m['zero_length_edges']} zero-length edge(s)"))
+    if NEW_HARD_CHECKS and m.get("kinks_all_over_45", 0):
+        out.append(("kinks45", m["kinks_all_over_45"], f"{m['kinks_all_over_45']} line kink(s) over 45 deg"))
+    if NEW_HARD_CHECKS and m.get("elements_aspect_over_15", 0):
+        out.append(("aspect", m["elements_aspect_over_15"], f"{m['elements_aspect_over_15']} element(s) with aspect over {MAX_ASPECT:g}"))
+    if NEW_HARD_CHECKS and m.get("longest_side_interior", 0.0) > params.max_side + 1e-6:
+        out.append(("side_interior", 1, f"longest interior side {m['longest_side_interior']:.0f} in over the {params.max_side:g} in limit"))
+    if NEW_HARD_CHECKS and m.get("longest_side_edge", 0.0) > params.edge_max_side + 1e-6:
+        out.append(("side_edge", 1, f"longest side at the mesh edge {m['longest_side_edge']:.0f} in over the {params.edge_max_side:g} in limit"))
+    if NEW_HARD_CHECKS:
+        if m.get("wall_ends_ok", 0) < m.get("wall_ends_total", 0):
+            n = m["wall_ends_total"] - m["wall_ends_ok"]
+            out.append(("wall_ends", n, f"{n} wall end(s) not on a node or an element edge"))
+        if m.get("elements_over_openings", 0):
+            out.append(("over_openings", m["elements_over_openings"], f"{m['elements_over_openings']} element(s) over an opening"))
+        gw, gp = m.get("outline_gap_widest_in", 0.0), m.get("outline_gap_pct", 0.0)
+        if gw > GAP_WIDTH_MAX or gp > OUTLINE_PCT_MAX:
+            # the count grows with the width and the area, so a pass that makes a gap bigger is "worse" even if it was already broken
+            n = (math.ceil(gw / GAP_WIDTH_MAX) if gw > GAP_WIDTH_MAX else 0) + (math.ceil(gp / OUTLINE_PCT_MAX) if gp > OUTLINE_PCT_MAX else 0)
+            out.append(("outline_gap", n, f"slab not meshed: {gp:.2f}% of the slab, widest piece {gw:.0f} in"))
+        if m.get("outline_over_pct", 0.0) > OUTLINE_PCT_MAX:
+            out.append(("outline_over", math.ceil(m["outline_over_pct"] / OUTLINE_PCT_MAX), f"mesh beyond the slab edge: {m['outline_over_pct']:.2f}% of the slab"))
     return out
 
 
-def broken_count(m: dict) -> int:
-    """How many things break a hard rule (columns off a node, walls off the edges ...), not how many KINDS of rule."""
-    return (m["columns_total"] - m["columns_on_node"]) + (m["segments_total"] - m["segments_fully_on_edges"]) +         m["bad_elements"] + (1 if abs(m["area_error"]) > AREA_TOL else 0) +         (1 if m["min_angle_deg"] < MIN_ANGLE else 0) + (1 if m["max_angle_deg"] > MAX_ANGLE else 0) +         m["close_node_pairs"] + m["zero_length_edges"]
-
-
-def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=None) -> dict:
+def hard_checks(m: dict, params: Params | None = None) -> list[str]:
     """
-    Two stages (grid-bend-1.4). Stage 1 tries every (h, s, conflict_aware) in the 1.3 order - columns claim
-    their nodes first. Only when no candidate there passes every rule does stage 2 repeat the search with
-    chains_first (wall / beam lines straightened and locked BEFORE the columns claim), which keeps a
-    column beside a wall from dragging the wall's nodes off its line at the cost of extra grid lines.
-    A floor that already passes is therefore meshed exactly as before.
-    opening_growth (grid-bend-1.6) is the user's value: it is carried unchanged into every candidate, never tuned.
+    THE hard-check function: every rule a mesh must pass, as a list of what is broken (empty = passes).
+    m = the metrics of any mesh (engine result["metrics"] or measure_mesh output); params gives the side limits.
+    Rules: columns on nodes, walls on edges, no bad element, area, corner angles 20-165, node spacing, zero-length edges,
+    (grid-bend-1.8) no all-node kink over 45 deg, aspect <= MAX_ASPECT, longest side within max_side (interior) /
+    edge_max_side (elements on the mesh boundary).
+    """
+    return [t for _, _, t in hard_items(m, params)]
+
+
+def broken_rules(m: dict, params: Params | None = None) -> list[str]:
+    return hard_checks(m, params)
+
+
+def broken_count(m: dict, params: Params | None = None) -> int:
+    """How many things break a hard rule (columns off a node, walls off the edges ...), not how many KINDS of rule.
+    Each column, wall, bad element, kink over 45 and aspect-over-limit element counts one; the other rules count one each,
+    except an outline gap / overhang, which counts one per 12 in of width and per 0.05 % of the slab."""
+    return sum(n for _, n, _ in hard_items(m, params))
+
+
+CORE_KINDS = frozenset({"columns", "walls", "bad_elements", "area", "min_angle", "max_angle", "close_nodes", "zero_edges"})   # the pre-1.8 rules
+
+
+def core_broken_count(m: dict, params: Params | None = None) -> int:
+    """Things broken among the pre-1.8 rules (columns, walls, bad elements, area, angles, node spacing). These come BEFORE the
+    1.8 rules (kinks, aspect, sides, gaps) in every ranking: a mesh that loses a column is never better than one that has a kink."""
+    return sum(n for k, n, _ in hard_items(m, params) if k in CORE_KINDS)
+
+
+def broken_profile(m: dict, params: Params | None = None) -> dict:
+    """How many things are broken per KIND of hard rule: {kind: n}. 'No worse' = no kind has more than before."""
+    return {k: n for k, n, _ in hard_items(m, params)}
+
+
+def profile_no_worse(new: dict, cur: dict) -> bool:
+    """True when no kind of broken rule has more things broken in `new` than in `cur` (a new kind counts as worse)."""
+    return all(n <= cur.get(k, 0) for k, n in new.items())
+
+
+def broken_kinds(m: dict, params: Params | None = None) -> frozenset:
+    """Which KINDS of hard rule are broken (a set of short names)."""
+    return frozenset(k for k, _, _ in hard_items(m, params))
+
+
+FINALISTS = 3       # the search candidates that get the full treatment (R14 thin-bay merge + final passes)
+
+
+def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=None, finalists: int = FINALISTS) -> dict:
+    """
+    grid-bend-1.8: SEARCH FAST, FINISH THE BEST. Stage 1 tries every (h, s, conflict_aware) in the 1.3 order - columns
+    claim their nodes first; only when no candidate passes every rule does stage 2 repeat the search with chains_first
+    (wall / beam lines straightened and locked BEFORE the columns claim). Every search build runs with line_merge and
+    the final passes OFF (about 0.3 s each). The best `finalists` candidates (distinct, in score order) are then built
+    again with the user's line_merge / post settings (R14 thin-bay merge + app/post.py) and the winner is the one with
+    the fewest broken hard checks, then the fewest elements + KINK_COST x all-node kinks over 30 deg.
+    The user's settings (mesh_core_slab, edge_max_side, max_side, min_strip, widen, opening_growth, fill_size ...)
+    are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     """
     base = base or Params()
+    search_base = replace(base, line_merge=False, post_passes=False)
     trials = []
-    best = None
+    ranked = []
     stages = [False, True] if base.chains_first else [False]
     for first in stages:
-        if best is not None and best[0][0] == 0:
+        if ranked and min(ranked)[0][1] == 0:
             break
         candidates = [(h, f, aware) for h in sizes or SIZES for f in fractions or SNAP_FRACTIONS for aware in (True, False)]
         for h, f, aware in candidates:
             # both ways of placing the grid lines are candidates: keeping close columns on separate
             # lines (grid-bend-1.3) saves columns on some floors, costs extra lines on others
-            p = replace(base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
+            p = replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
             r = mesh_floor(floor, p)
             if r["status"] != "SUCCEEDED":
                 continue
             m = r["metrics"]
-            broken = broken_rules(m)
+            broken = hard_checks(m, base)
             # lexicographic score: how many things are broken; then whether more than BAND_SHARE of the
             # elements sit outside the 30-150 deg band; then element count (M8: the hand
-            # mesh is about one element per column bay), then band count, then angle.
-            # A strict "fewest out-of-band first" doubles the element count for a
-            # handful of 150-160 deg corners, which the hand mesh does not do.
+            # mesh is about one element per column bay) plus a cost per line kink over 30 deg (all nodes), then band count, then angle.
             over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
-            score = (broken_count(m), over,
-                     m["element_count"] + KINK_COST * m.get("kinks_over_30", 0) + KINK_HARD_COST * m.get("kinks_over_45", 0),
+            score = (core_broken_count(m, base), broken_count(m, base), over,
+                     m["element_count"] + KINK_COST * m.get("kinks_all_over_30", m.get("kinks_over_30", 0)),
                      m["elements_outside_angle_band"], -m["min_angle_deg"])
             trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "chains_first": first,
                            "element_count": m["element_count"],
                            "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
                            "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
                            "kinks_over_30": m.get("kinks_over_30", 0), "kinks_over_45": m.get("kinks_over_45", 0),
+                           "kinks_all_over_30": m.get("kinks_all_over_30", 0),
                            "rect_share": m.get("rect_share"),
                            "broken_rules": broken})
-            if best is None or score < best[0]:
-                best = (score, p, r)
-    if best is None:
+            ranked.append((score, len(ranked), p, r))
+    if not ranked:
         return {"status": "REJECTED", "rejection_reason": "no parameter pair produced a mesh", "trials": trials}
-    _, p, r = best
+    ranked.sort(key=lambda t: t[:2])
+    finals = []
+    if base.line_merge or base.post_passes:
+        for _, _, p, _ in ranked[:max(1, finalists)]:
+            q = replace(p, line_merge=base.line_merge, post_passes=base.post_passes)
+            r = mesh_floor(floor, q)
+            if r["status"] == "SUCCEEDED":
+                m = r["metrics"]
+                finals.append(((core_broken_count(m, base), broken_count(m, base), m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)), len(finals), q, r))
+    if not finals:
+        finals = [((core_broken_count(r["metrics"], base), broken_count(r["metrics"], base), 0), 0, replace(p, line_merge=base.line_merge, post_passes=base.post_passes), r)
+                  for _, _, p, r in ranked[:1]]
+    finals.sort(key=lambda t: t[:2])
+    best = finals[0]
+    _, _, p, r = best
     r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol, "conflict_aware": p.conflict_aware,
                                                  "chains_first": p.chains_first},
-                   "passed_all_rules": best[0][0] == 0}
+                   "finalists": [{"target_size": q.target_size, "snap_tol": q.snap_tol, "conflict_aware": q.conflict_aware,
+                                  "chains_first": q.chains_first, "broken": k[1], "core_broken": k[0], "score": k[2],
+                                  "element_count": rr["metrics"]["element_count"]} for k, _, q, rr in finals],
+                   "passed_all_rules": best[0][1] == 0}
     return r

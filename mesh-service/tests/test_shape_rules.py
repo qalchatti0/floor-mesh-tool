@@ -39,7 +39,7 @@ def two_column_floor():
 
 
 def test_version():
-    assert ENGINE_VERSION == "grid-bend-1.7"
+    assert ENGINE_VERSION == "grid-bend-1.8"
 
 
 def test_metric_ruler_on_a_known_mesh():
@@ -67,7 +67,7 @@ def test_fairing_removes_the_chevron_between_two_columns():
     assert len(on_row) >= 3
     assert all(abs(n["y"] - (460 + (n["x"] - 400) * 0.1)) <= 0.01 for n in on_row)
     assert m["kinks_over_30"] == 0
-    old = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False))
+    old = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False))
     old_row = [n for n in old["nodes"] if 400 + 1 < n["x"] < 1200 - 1 and abs(n["y"] - 500) < 100]
     assert any(abs(n["y"] - (460 + (n["x"] - 400) * 0.1)) > 1 for n in old_row)   # 1.6: off the segment
 
@@ -85,8 +85,8 @@ def test_fairing_never_moves_input_geometry_and_keeps_input_unchanged():
 def test_1_7_switches_off_give_the_1_6_mesh():
     """fair_lines, outline_corners off and kink_limit 0 = the 1.6 engine (golden digests in test_opening_growth)."""
     f = load("gravity", "l03")
-    a = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False))
-    b = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False))
+    a = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False))
+    b = mesh_floor(f, Params(target_size=400, snap_tol=150, fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False))
     assert a["nodes"] == b["nodes"]          # deterministic
 
 

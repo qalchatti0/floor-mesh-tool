@@ -5,6 +5,7 @@ shape_metrics.py - how "stacked-rectangle" a quad mesh is, and how well it follo
 The same functions measure the tool's mesh and the hand-made P3D mesh, so every limit in the rules
 comes from one ruler. Inputs are plain data: xy = {node id: (x, y)}, quads = [[id, id, id, id], ...].
 
+    kink_passes     all-node kinks (grid-bend-1.8): every line through every node, T and outline nodes included
     line_kinks      M9 / M13  how far a mesh line turns at a node (0 = straight)
     edge_skew       M14       how far an element edge leans off the nearest axis (0 = horizontal / vertical)
     rect_share      M15       share of elements whose four corners are all within 90 +- RECT_TOL
@@ -20,6 +21,8 @@ from shapely.ops import unary_union
 
 RECT_TOL = 15.0          # M15: a "rectangle" has every corner within 75-105 deg
 SKEW_STRAIGHT = 5.0      # M14: an edge within this of an axis counts as straight
+CORNER_TURN = 30.0       # an outline turn this large or more is a slab corner, not a kink
+ZIGZAG_MIN = 10.0        # two adjacent kinks on one line count as a zig-zag when both turn at least this, opposite ways
 
 
 def line_kinks(xy, quads):
@@ -57,6 +60,146 @@ def line_kinks(xy, quads):
                 c = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
                 out.append((nd, 180.0 - math.degrees(math.acos(c))))
     return out
+
+
+def _turn_deg(vin, vout):
+    return math.degrees(math.atan2(vin[0] * vout[1] - vin[1] * vout[0], vin[0] * vout[0] + vin[1] * vout[1]))
+
+
+def kink_passes(xy, quads):
+    """
+    All-node kinks (ported from the study ruler demo_lib.kink_passes). Returns (passes, corners, zigzags).
+    pass = {node, turn (signed deg, 0 = straight), kind in interior / T / outline, edges (a, b)}.
+    Pairing at a node: interior with 4 edges = the two opposite pairs; a T node (3 edges) or a boundary node pairs
+    the most-opposite edges (the stem of a T ends there). An outline turn of CORNER_TURN deg or more is a slab corner:
+    listed in corners, never a pass. zigzags = [(node, node, turn1, turn2)]: adjacent passes on one line that turn
+    opposite ways, both at least ZIGZAG_MIN deg.
+    """
+    edge_n = collections.defaultdict(int)
+    for e in quads:
+        for i in range(len(e)):
+            a, b = e[i], e[(i + 1) % len(e)]
+            if a != b:
+                edge_n[(a, b) if a < b else (b, a)] += 1
+    inc = collections.defaultdict(list)
+    for k in edge_n:
+        inc[k[0]].append(k)
+        inc[k[1]].append(k)
+
+    def vec(n, k):
+        o = k[1] if k[0] == n else k[0]
+        return (xy[o][0] - xy[n][0], xy[o][1] - xy[n][1])
+
+    passes = []
+    corners = []
+    for n in inc:
+        es = inc[n]
+        if len(es) < 2:
+            continue
+        prs = []
+        nb = sum(1 for k in es if edge_n[k] == 1)
+        if len(es) == 4 and nb == 0:
+            ang = sorted(es, key=lambda k: math.atan2(vec(n, k)[1], vec(n, k)[0]))
+            prs += [(ang[0], ang[2]), (ang[1], ang[3])]
+        else:
+            pool = list(es)
+            while len(pool) >= 2:
+                best = None
+                for i in range(len(pool)):
+                    for j in range(i + 1, len(pool)):
+                        va, vb = vec(n, pool[i]), vec(n, pool[j])
+                        c = (va[0] * vb[0] + va[1] * vb[1]) / (math.hypot(*va) * math.hypot(*vb) + 1e-12)
+                        if best is None or c < best[0]:
+                            best = (c, i, j)
+                _, i, j = best
+                prs.append((pool[i], pool[j]))
+                pool = [p for q, p in enumerate(pool) if q not in (i, j)]
+        for ka, kb in prs:
+            va, vb = vec(n, ka), vec(n, kb)
+            t = _turn_deg((-va[0], -va[1]), vb)
+            both_b = edge_n[ka] == 1 and edge_n[kb] == 1
+            kd = "outline" if both_b else ("T" if len(es) == 3 else "interior")
+            if both_b and abs(t) >= CORNER_TURN:
+                corners.append(n)
+                continue
+            passes.append({"node": n, "turn": t, "kind": kd, "edges": (ka, kb)})
+    # chains -> zig-zags
+    by_edge = collections.defaultdict(list)
+    for i, p in enumerate(passes):
+        for k in p["edges"]:
+            by_edge[k].append(i)
+
+    def other(i, e):
+        ks = passes[i]["edges"]
+        return ks[1] if ks[0] == e else ks[0]
+
+    seen = set()
+    zig = []
+    for i0 in range(len(passes)):
+        if i0 in seen:
+            continue
+        cur = i0
+        ein = passes[i0]["edges"][0]
+        guard = 0
+        while guard < 100000:        # walk back to an end of the chain this pass belongs to
+            guard += 1
+            nx = [j for j in by_edge[ein] if j != cur]
+            if not nx or nx[0] == i0:
+                break
+            cur_next = nx[0]
+            ein = other(cur_next, ein)
+            cur = cur_next
+        order = []
+        ein_f = ein
+        cur = cur
+        while cur is not None and cur not in seen:
+            seen.add(cur)
+            pp = passes[cur]
+            t = pp["turn"] if ein_f == pp["edges"][0] else -pp["turn"]
+            order.append((cur, t))
+            eout = other(cur, ein_f)
+            nx = [j for j in by_edge[eout] if j != cur]
+            cur = nx[0] if nx else None
+            ein_f = eout
+        for (i1, t1), (i2, t2) in zip(order[:-1], order[1:]):
+            if abs(t1) >= ZIGZAG_MIN and abs(t2) >= ZIGZAG_MIN and t1 * t2 < 0:
+                zig.append((passes[i1]["node"], passes[i2]["node"], t1, t2))
+    return passes, corners, zig
+
+
+def grid_edge_share(xy, quads, dirs=(0.0,), tol=SKEW_STRAIGHT):
+    """Share (0-1) of distinct element edges within tol deg of a grid axis. dirs = grid direction(s) in deg (default: the global axes)."""
+    seen = set()
+    n_ok = 0
+    n = 0
+    for q in quads:
+        m = len(q)
+        for k in range(m):
+            key = frozenset((q[k], q[(k + 1) % m]))
+            if key in seen:
+                continue
+            seen.add(key)
+            (x1, y1), (x2, y2) = xy[q[k]], xy[q[(k + 1) % m]]
+            if abs(x2 - x1) + abs(y2 - y1) < 1e-9:
+                continue
+            d = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 90.0
+            dev = min(min((d - g) % 90.0, 90.0 - (d - g) % 90.0) for g in dirs)
+            n += 1
+            n_ok += dev <= tol
+    return n_ok / n if n else 1.0
+
+
+def all_node_summary(xy, quads):
+    """The all-node numbers in one dict: kinks_all_over_30 / _45, kink_all_max_deg, zigzags, edges_grid5_pct."""
+    passes, _, zig = kink_passes(xy, quads)
+    k = [abs(p["turn"]) for p in passes]
+    return {
+        "kinks_all_over_30": sum(1 for d in k if d > 30.0),
+        "kinks_all_over_45": sum(1 for d in k if d > 45.0),
+        "kink_all_max_deg": round(max(k), 1) if k else 0.0,
+        "zigzags": len(zig),
+        "edges_grid5_pct": round(100.0 * grid_edge_share(xy, quads), 1),
+    }
 
 
 def edge_skew(xy, quads):
@@ -111,10 +254,35 @@ def perc(values, p):
     return v[min(len(v) - 1, int(p / 100 * (len(v) - 1) + 0.5))]
 
 
-def outline_match(slab, xy, quads, min_piece=1.0):
+RIM_MAX_WIDTH = 46.0     # a rim between an opening and the core walls is 22-44 in wide (owner, 2026-12-14); +2 in = the ruler's measuring step
+RIM_IN_CORE = 0.9        # ... and lies at least this share inside a core
+OUTLINE_BUF = 0.25       # gap / overhang are measured with this tolerance, as the study ruler does
+
+
+def inscribed_width(pc, limit=400.0):
+    """Largest inscribed width of a piece: twice the deepest shrink that leaves something (the study ruler's wid(), by bisection)."""
+    if pc.is_empty:
+        return 0.0
+    lo, hi = 0.0, min(limit, 0.5 * max(pc.bounds[2] - pc.bounds[0], pc.bounds[3] - pc.bounds[1]) + 1.0)
+    while hi - lo > 0.5:
+        mid = (lo + hi) / 2
+        if pc.buffer(-mid).is_empty:
+            hi = mid
+        else:
+            lo = mid
+    return 2.0 * lo
+
+
+def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None):
     """
     Slab not meshed and mesh off the slab, as areas (never netted against each other) and the widest piece.
-    slab = shapely (Multi)Polygon of the region the mesh must cover (slab minus openings).
+    slab = shapely (Multi)Polygon of the region the mesh must cover (slab minus openings). As in the study ruler the
+    two are taken with a 0.25 in tolerance and pieces under min_piece sq in are ignored; a piece's width is its largest
+    INSCRIBED width (shrink until empty; 2 x area / perimeter for pieces under 100 sq in).
+    rim_cores (grid-bend-1.8) = shapely geometry of the wall cores: a piece of unmeshed slab that is at most
+    RIM_MAX_WIDTH (44 in) wide and lies at least 90 % inside a core is the rim between an opening and the core walls -
+    it is not a gap and is left out of the gap numbers. A wider piece in a core is a real gap.
+    Also returns mesh (the union of the elements) for the other measures.
     """
     polys = []
     for q in quads:
@@ -124,24 +292,31 @@ def outline_match(slab, xy, quads, min_piece=1.0):
         if pg.area > 0:
             polys.append(pg)
     mesh = unary_union(polys) if polys else Polygon()
-    gap = slab.difference(mesh)
-    over = mesh.difference(slab)
+    gap = slab.buffer(-OUTLINE_BUF).difference(mesh.buffer(OUTLINE_BUF))
+    over = mesh.buffer(-OUTLINE_BUF).difference(slab.buffer(OUTLINE_BUF))
 
-    def pieces(g):
+    def pieces(g, rim=None):
         out = []
+        skipped = 0.0
         for pc in getattr(g, "geoms", [g]):
             if pc.is_empty or pc.area < min_piece:
                 continue
-            # width of a sliver = 2 x area / perimeter (exact for a long strip, a lower bound otherwise)
-            w = 2.0 * pc.area / pc.length if pc.length > 0 else 0.0
+            w = inscribed_width(pc) if pc.area >= 100.0 else (2.0 * pc.area / pc.length if pc.length > 0 else 0.0)
+            if rim is not None and w <= RIM_MAX_WIDTH and pc.intersection(rim).area >= RIM_IN_CORE * pc.area:
+                skipped += pc.area
+                continue
             c = pc.representative_point()
             out.append({"area": pc.area, "width": w, "x": c.x, "y": c.y})
         out.sort(key=lambda d: -d["area"])
-        return out
+        return out, skipped
 
-    return {"slab_area": slab.area, "gap_area": gap.area, "overhang_area": over.area,
-            "mismatch": (gap.area + over.area) / slab.area if slab.area > 0 else 0.0,
-            "gaps": pieces(gap), "overhangs": pieces(over)}
+    gaps, _ = pieces(gap, rim_cores)
+    overs, _ = pieces(over)
+    gap_area = sum(d["area"] for d in gaps)
+    over_area = sum(d["area"] for d in overs)
+    return {"slab_area": slab.area, "gap_area": gap_area, "overhang_area": over_area,
+            "mismatch": (gap_area + over_area) / slab.area if slab.area > 0 else 0.0,
+            "gaps": gaps, "overhangs": overs, "mesh": mesh}
 
 
 def shape_summary(xy, quads):
