@@ -143,7 +143,48 @@ def broken_kinds(m: dict, params: Params | None = None) -> frozenset:
     return frozenset(k for k, _, _ in hard_items(m, params))
 
 
-FINALISTS = 3       # the search candidates that get the full treatment (R14 thin-bay merge + final passes)
+FINALISTS = 9       # search candidates that get the full treatment (R14 thin-bay merge + final passes)
+FINALISTS_TOP = 3   # of them, the top three by the plain score; the rest are the best of each other target size by the kinds score
+# The cheap score cannot see what R14 will save (a 581-element grid with thin bays ends at 386, a 554-element one at 434), so besides the
+# top three the best cheap candidate of each other target size is finished too. Each is one independent build; they run in parallel worker
+# processes when the machine has the cores. The answer never depends on how many workers there are.
+MAX_WORKERS = 10
+
+
+def _workers(n: int) -> int:
+    import os
+    env = os.environ.get("MESH_TUNE_WORKERS")
+    if env and env.isdigit():
+        return max(1, min(n, int(env)))
+    return max(1, min(n, MAX_WORKERS, (os.cpu_count() or 1) - 1))
+
+
+def _build_many(floor: dict, params: list) -> list:
+    """mesh_floor(floor, p) for every p, in order. Parallel in worker processes (app._final_worker) when possible; any trouble
+    with a worker falls back to building that one in this process, so the result is the same either way."""
+    n = _workers(len(params))
+    if n <= 1 or len(params) < 2:
+        return [mesh_floor(floor, p) for p in params]
+    import os
+    import pickle
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    blob_floor = floor
+    env = dict(os.environ)
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+
+    def one(p):
+        try:
+            proc = subprocess.run([sys.executable, "-m", "app._final_worker"], input=pickle.dumps((blob_floor, p), protocol=pickle.HIGHEST_PROTOCOL),
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=root, env=env, check=True)
+            return pickle.loads(proc.stdout)
+        except Exception:
+            return mesh_floor(floor, p)
+
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        return list(ex.map(one, params))
 
 
 def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=None, finalists: int = FINALISTS) -> dict:
@@ -151,9 +192,12 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     grid-bend-1.8: SEARCH FAST, FINISH THE BEST. Stage 1 tries every (h, s, conflict_aware) in the 1.3 order - columns
     claim their nodes first; only when no candidate passes every rule does stage 2 repeat the search with chains_first
     (wall / beam lines straightened and locked BEFORE the columns claim). Every search build runs with line_merge and
-    the final passes OFF (about 0.3 s each). The best `finalists` candidates (distinct, in score order) are then built
-    again with the user's line_merge / post settings (R14 thin-bay merge + app/post.py) and the winner is the one with
-    the fewest broken hard checks, then the fewest elements + KINK_COST x all-node kinks over 30 deg.
+    the final passes OFF (about 0.3 s each). Then up to `finalists` (9) candidates are built again with the user's
+    line_merge / post settings (R14 thin-bay merge + app/post.py): the top three by the plain score (core rules, broken
+    things, ...) and the best candidate of every other target size by the kinds score (core rules, broken KINDS, ...),
+    because the cheap score cannot see what R14 saves. The builds are independent and run in worker processes when the
+    machine has cores (_build_many; same answer with 1 worker). The winner is the one with the fewest broken core rules,
+    then broken hard checks, then the fewest elements + KINK_COST x all-node kinks over 30 deg.
     The user's settings (mesh_core_slab, edge_max_side, max_side, min_strip, widen, opening_growth, fill_size ...)
     are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     """
@@ -179,9 +223,10 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
             # elements sit outside the 30-150 deg band; then element count (M8: the hand
             # mesh is about one element per column bay) plus a cost per line kink over 30 deg (all nodes), then band count, then angle.
             over = m["elements_outside_angle_band"] > BAND_SHARE * m["element_count"]
-            score = (core_broken_count(m, base), broken_count(m, base), over,
-                     m["element_count"] + KINK_COST * m.get("kinks_all_over_30", m.get("kinks_over_30", 0)),
-                     m["elements_outside_angle_band"], -m["min_angle_deg"])
+            tail = (m["element_count"] + KINK_COST * m.get("kinks_all_over_30", m.get("kinks_over_30", 0)),
+                    m["elements_outside_angle_band"], -m["min_angle_deg"])
+            score = (core_broken_count(m, base), broken_count(m, base), over) + tail
+            kscore = (core_broken_count(m, base), len(broken_kinds(m, base)), over) + tail   # kinds, not things: R14 fixes many aspect elements at once
             trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "chains_first": first,
                            "element_count": m["element_count"],
                            "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
@@ -190,21 +235,34 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                            "kinks_all_over_30": m.get("kinks_all_over_30", 0),
                            "rect_share": m.get("rect_share"),
                            "broken_rules": broken})
-            ranked.append((score, len(ranked), p, r))
+            ranked.append((score, len(ranked), p, r, kscore))
     if not ranked:
         return {"status": "REJECTED", "rejection_reason": "no parameter pair produced a mesh", "trials": trials}
     ranked.sort(key=lambda t: t[:2])
     finals = []
     if base.line_merge or base.post_passes:
-        for _, _, p, _ in ranked[:max(1, finalists)]:
-            q = replace(p, line_merge=base.line_merge, post_passes=base.post_passes)
-            r = mesh_floor(floor, q)
+        # the top `finalists_top` by the plain score, then the best of every other target size by the kinds score
+        picked, used, sizes_seen = [], set(), set()
+        for sc, i, p, _, _ in ranked[:FINALISTS_TOP]:
+            picked.append(p)
+            used.add(i)
+            sizes_seen.add(p.target_size)
+        for sc, i, p, _, _ in sorted(ranked, key=lambda t: (t[4], t[1])):
+            if len(picked) >= max(1, finalists):
+                break
+            if i in used or p.target_size in sizes_seen:
+                continue
+            picked.append(p)
+            used.add(i)
+            sizes_seen.add(p.target_size)
+        picked = [replace(p, line_merge=base.line_merge, post_passes=base.post_passes) for p in picked]
+        for q, r in zip(picked, _build_many(floor, picked)):
             if r["status"] == "SUCCEEDED":
                 m = r["metrics"]
                 finals.append(((core_broken_count(m, base), broken_count(m, base), m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)), len(finals), q, r))
     if not finals:
         finals = [((core_broken_count(r["metrics"], base), broken_count(r["metrics"], base), 0), 0, replace(p, line_merge=base.line_merge, post_passes=base.post_passes), r)
-                  for _, _, p, r in ranked[:1]]
+                  for _, _, p, r, _ in ranked[:1]]
     finals.sort(key=lambda t: t[:2])
     best = finals[0]
     _, _, p, r = best

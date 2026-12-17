@@ -110,7 +110,7 @@ def test_no_opening_ever_shrinks(story, pct):
     """The mesh never covers more of a drawn opening than the 0 % mesh does (the 1.5 mesh already leaves a few
     cells over an opening on some floors; growth must only ever remove that, never add to it)."""
     floor = load("gravity", story)
-    base = mesh_union(tuned(story))
+    base = mesh_union(grown(story, 0))      # the 0 % mesh from the same (unpinned) engine as the 10 / 20 % ones
     covered = mesh_union(grown(story, pct))
     for hp in real_holes(floor):
         assert covered.intersection(hp).area <= base.intersection(hp).area + 1.0, f"{story} {pct}%: mesh reaches further into an opening than at 0 %"

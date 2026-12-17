@@ -198,8 +198,12 @@ class Params:
     # (two bays together <= fill_size) are dropped one by one in a fixed order, each kept only if a rebuild passes the
     # hard checks at least as well and the element count drops (or the broken count falls). False = one plain build.
     line_merge: bool = True
-    # r14_time_limit: time limit of the R14 sweep per floor; when it runs out the sweep stops and keeps what it accepted.
-    r14_time_limit: float = 60.0
+    # r14_max_rebuilds: budget of the R14 sweep per floor, COUNTED in trial rebuilds (never seconds, so a slow machine
+    # gives the same mesh); when it is used up the sweep stops and keeps what it accepted. 0 = no trial at all.
+    r14_max_rebuilds: int = 250
+    # split_opening_corners (dev 3): an opening corner with no node on it gets one (an element bridging the opening loses its corner
+    # vertex to it and the element beside is split along the opening edge line); kept only if the shared hard checks are no worse.
+    split_opening_corners: bool = True
     # line_merge_trade: True lets a drop that LOWERS the broken count keep even if it brings a new kind of broken rule
     # (e.g. clears aspect, adds kinks over 45 that the final passes may repair). Off by default; the plain-build fallback still guards.
     line_merge_trade: bool = False
@@ -1457,8 +1461,8 @@ def _merge_lines(floor, p):
     The dropped lines are reported in result["line_merge"], for information only - never read back.
     """
     from .tune import broken_count, broken_profile, profile_no_worse
-    t0 = time.time()
-    base = replace(p, line_merge=False, post_passes=False)
+    t0 = time.perf_counter()
+    base = replace(p, line_merge=False, post_passes=False, split_opening_corners=False)    # the trial rebuilds see the plain grid; the corner split is done once, in the final build
     cur = _mesh_once(floor, base)
     dropped: list = []
     rebuilds = 0
@@ -1481,6 +1485,9 @@ def _merge_lines(floor, p):
                 # the line must still be there, and its two bays still a thin pair (a neighbour's drop changes them)
                 if not any(abs(c - v) <= 1.0 and min(l, r) < p.min_strip and l + r <= limit + 1e-6 for l, r, v in _bays(now)):
                     continue
+                if rebuilds >= p.r14_max_rebuilds:     # counted budget, never seconds: same floor -> same mesh on any machine
+                    timed_out = True
+                    break
                 q = replace(base, drop_lines=base.drop_lines + ((axis, c),))
                 new = _mesh_once(floor, q)
                 rebuilds += 1
@@ -1491,15 +1498,15 @@ def _merge_lines(floor, p):
                     print('R14', axis, c, 'el', cs[2], '->', ns[2], 'broken', cs[0], '->', ns[0], ns[1], flush=True)
                 # keep: no kind of broken rule that was not there, and either fewer broken things or fewer elements
                 # with no more broken things
+                # an element over an opening is never traded for a gain elsewhere
+                if ns[1].get("over_openings", 0) > cs[1].get("over_openings", 0):
+                    continue
                 if (profile_no_worse(ns[1], cs[1]) or (p.line_merge_trade and ns[0] < cs[0])) and (ns[0] < cs[0] or (ns[0] <= cs[0] and ns[2] < cs[2])):
                     base, cur, cs, changed = q, new, ns, True
                     dropped.append([axis, c])
-                if time.time() - t0 > p.r14_time_limit:
-                    timed_out = True
-                    break
             if not changed or timed_out:
                 break
-    final = _mesh_once(floor, replace(base, post_passes=p.post_passes)) if (dropped or p.post_passes) else cur
+    final = _mesh_once(floor, replace(base, post_passes=p.post_passes, split_opening_corners=p.split_opening_corners)) if (dropped or p.post_passes or p.split_opening_corners) else cur
     if dropped and final["status"] == "SUCCEEDED" and broken_count(final["metrics"], p) > 0:
         # the thin-bay merge must never leave the floor worse than not merging: compare with the plain build
         plain = _mesh_once(floor, replace(p, line_merge=False))
@@ -1508,7 +1515,7 @@ def _merge_lines(floor, p):
             rejected = {"elements": final["metrics"]["element_count"], "broken": hard_checks(final["metrics"], p), "dropped": dropped}
             final, fell_back = plain, True
     if final["status"] == "SUCCEEDED":
-        final["line_merge"] = {"dropped": [] if fell_back else dropped, "rebuilds": rebuilds, "seconds": round(time.time() - t0, 2),
+        final["line_merge"] = {"dropped": [] if fell_back else dropped, "rebuilds": rebuilds, "seconds": round(time.perf_counter() - t0, 2),
                                "stopped_at_limit": timed_out, "fell_back_to_plain": fell_back, "rejected_merge": rejected}
     return final
 
@@ -1821,6 +1828,30 @@ def _mesh_once(floor: dict, params: Params) -> dict:
                                 "total_grown_area": round(sum(o["grown_area"] for o in growth_report), 2)}
     result["suggested_column_exclusions"] = _suggest_exclusions(floor, p, domain)
     return result
+
+
+def _opening_corners(domain, min_area=144.0):
+    """(corners, ring): the vertices of the slab's openings (interior rings over min_area sq in) that turn by CORNER_TURN or more."""
+    corners, rings = [], []
+    for poly in getattr(domain, "geoms", [domain]):
+        for r in poly.interiors:
+            if Polygon(r).buffer(0).area <= min_area:
+                continue
+            pts = _clean_ring(list(r.coords)[:-1])
+            n = len(pts)
+            if n < 3:
+                continue
+            rings.append(LineString(list(r.coords)))
+            for k in range(n):
+                a, b, c = pts[k - 1], pts[k], pts[(k + 1) % n]
+                v1 = (b[0] - a[0], b[1] - a[1]); v2 = (c[0] - b[0], c[1] - b[1])
+                l1, l2 = math.hypot(*v1), math.hypot(*v2)
+                if l1 <= 0 or l2 <= 0:
+                    continue
+                cosv = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+                if math.degrees(math.acos(cosv)) >= CORNER_TURN and cosv > -0.5:     # a spur tip (the ring doubles back) is not a corner
+                    corners.append((b[0], b[1]))
+    return corners, (unary_union(rings) if rings else None)
 
 
 def _outline_corners(domain):
@@ -2187,6 +2218,163 @@ def _elements_over_openings(xy, quads, domain):
     return sum(1 for q in quads if over_opening(Polygon([xy[u] for u in q]), holes)) if holes else 0
 
 
+def _split_opening_corners(xy, quads, parents, labels, original, domain, tol=0.5, reach=60.0):
+    """
+    Opening corners that no node stands on (dev 3). For such a corner C: an element A that overlaps the opening has an edge P-Q
+    passing within reach of C; V is the end of that edge on the opening side. A takes a NEW node on C in place of V; the element B
+    on the other side of P-Q is split into two quads by the line from C along the opening edge's direction (the edge V-X of A
+    that bridges the opening runs along it), cut at the far edge of B; if that edge is shared the next element is split the same
+    way (at most 4 elements). V stays as B's upper corner. Nothing else moves, so the mesh stays all quads and conforming.
+    Returns (xy, quads, parents, labels, original) or None when no corner could be done; the caller keeps it only if the hard checks are no worse.
+    """
+    holes = real_openings(domain)
+    if not holes:
+        return None
+    xy = dict(xy); quads = [list(q) for q in quads]; parents = list(parents); labels = list(labels) if labels is not None else None; original = set(original)
+    rings = []
+    for poly in getattr(domain, "geoms", [domain]):
+        for r in poly.interiors:
+            if Polygon(r).buffer(0).area > 144.0:
+                rings.append(_clean_ring(list(r.coords)[:-1]))
+    changed = False
+    for ring in rings:
+        n = len(ring)
+        for k in range(n):
+            a, c, b = ring[k - 1], ring[k], ring[(k + 1) % n]
+            v1 = (c[0] - a[0], c[1] - a[1]); v2 = (b[0] - c[0], b[1] - c[1])
+            l1, l2 = math.hypot(*v1), math.hypot(*v2)
+            if l1 <= 0 or l2 <= 0:
+                continue
+            if math.degrees(math.acos(max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2))))) < CORNER_TURN:
+                continue
+            if (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2) < -0.5:
+                continue                           # a spur tip (the ring doubles back), not a corner
+            if any(math.hypot(x - c[0], y - c[1]) <= tol for x, y in xy.values()):
+                continue
+            if _split_one_corner(xy, quads, parents, labels, original, c, [(v1[0] / l1, v1[1] / l1), (-v2[0] / l2, -v2[1] / l2)], holes, reach):
+                changed = True
+    return (xy, quads, parents, labels, original) if changed else None
+
+
+def _split_one_corner(xy, quads, parents, labels, original, C, dirs, holes, reach):
+    edge_els = {}
+    for qi, q in enumerate(quads):
+        for k in range(4):
+            edge_els.setdefault(frozenset((q[k], q[(k + 1) % 4])), []).append(qi)
+    cands = []
+    for e, els in edge_els.items():
+        if len(els) != 2:
+            continue
+        P, Q = tuple(e)
+        d = LineString([xy[P], xy[Q]]).distance(Point(*C))
+        if d <= reach:
+            cands.append((round(d, 6), sorted((P, Q)), els))
+    cands.sort(key=lambda t: (t[0], t[1]))
+    for _, (P, Q), els in cands:
+        for ai, bi in ((els[0], els[1]), (els[1], els[0])):
+            A = quads[ai]
+            if not over_opening(Polygon([xy[u] for u in A]), holes):
+                continue
+            for V, W in ((P, Q), (Q, P)):
+                kv = A.index(V)
+                X = A[(kv + 1) % 4] if A[(kv + 1) % 4] != W else A[kv - 1]
+                if frozenset((V, X)) in edge_els and len(edge_els[frozenset((V, X))]) != 1:
+                    continue                       # the edge that bridges the opening must be the mesh's own boundary
+                ux, uy = C[0] - xy[X][0], C[1] - xy[X][1]
+                ul = math.hypot(ux, uy)
+                if ul <= 1e-9:
+                    continue
+                for d in dirs:
+                    if (ux * d[0] + uy * d[1]) / ul < 0.866:
+                        continue                   # the ray must carry on the line from X through C
+                    done = _apply_split(xy, quads, parents, labels, original, ai, bi, V, W, X, C, d, edge_els)
+                    if done:
+                        return True
+    return False
+
+
+def _apply_split(xy, quads, parents, labels, original, ai, bi, V, W, X, C, d, edge_els, max_chain=4):
+    _dbg = globals().get('DEBUG_SPLIT')
+    nid = max(xy) + 1
+    c_id = nid
+    new_xy = {c_id: (C[0], C[1])}
+    # chain of splits: (element index, entry edge ends, entry node id)
+    plan = []
+    cur, entry, node_id = bi, (W, V), c_id
+    for _ in range(max_chain):
+        E = quads[cur]
+        a, b = entry
+        k = next((i for i in range(4) if E[i] == a and E[(i + 1) % 4] == b), None)
+        if k is None:
+            k = next((i for i in range(4) if E[i] == b and E[(i + 1) % 4] == a), None)
+            if k is None:
+                return False
+            a, b = b, a
+        p_, q_ = E[(k + 2) % 4], E[(k + 3) % 4]
+        # where the ray cuts the opposite edge p_-q_
+        (x1, y1), (x2, y2) = xy[p_], xy[q_]
+        ex, ey = x2 - x1, y2 - y1
+        den = d[0] * ey - d[1] * ex
+        if abs(den) < 1e-9:
+            return False
+        t = ((C[0] - x1) * d[1] - (C[1] - y1) * d[0]) / (-den)
+        el = math.hypot(ex, ey)
+        if not (-1.0 / el < t < 1.0 + 1.0 / el):
+            return False
+        pt = (x1 + t * ex, y1 + t * ey)
+        if (pt[0] - C[0]) * d[0] + (pt[1] - C[1]) * d[1] <= 1.0:
+            return False
+        end = p_ if t * el <= 1.0 else (q_ if (1.0 - t) * el <= 1.0 else None)
+        if end is not None:                        # the line runs into a node that is already there: it ends on it
+            plan.append((cur, k, a, b, p_, q_, node_id, end))
+            break
+        nid += 1
+        new_xy[nid] = pt
+        plan.append((cur, k, a, b, p_, q_, node_id, nid))
+        others = [i for i in edge_els.get(frozenset((p_, q_)), []) if i != cur]
+        if not others:
+            break
+        cur, entry, node_id = others[0], (p_, q_), nid
+    else:
+        return False
+    # build the new quads and check them before touching anything
+    A = list(quads[ai]); A[A.index(V)] = c_id
+    repl = {ai: A}
+    adds = []
+    for cur, k, a, b, p_, q_, nin, nout in plan:
+        E = quads[cur]
+        e0, e1, e2, e3 = E[k], E[(k + 1) % 4], E[(k + 2) % 4], E[(k + 3) % 4]
+        q1 = [e0, nin, nout, e3]
+        q2 = [nin, e1, e2, nout]
+        repl[cur] = q1
+        adds.append((cur, q2))
+    pts = dict(xy); pts.update(new_xy)
+    sign = None
+    for qi, q in list(repl.items()) + [(c, q2) for c, q2 in adds]:
+        poly = [pts[u] for u in q]
+        ar = signed_area(poly)
+        if ar == 0 or (sign is not None and (ar > 0) != sign):
+            return False
+        sign = ar > 0 if sign is None else sign
+        _, _, convex, _ = quad_quality(poly)
+        if not convex:
+            return False
+    old_sign = signed_area([xy[u] for u in quads[ai]]) > 0
+    if sign != old_sign:
+        return False
+    xy.update(new_xy)
+    for qi, q in repl.items():
+        quads[qi] = q
+    for cur, q2 in adds:
+        quads.append(q2)
+        parents.append(parents[cur])
+        if labels is not None:
+            labels.append(str(labels[cur]) + " split")
+    original.add(c_id)
+    return True
+
+
+
 def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, warnings, h, s, sw, area_domain=None):
     """Grid -> mesh (a), the final passes (app/post.py, Params.post_passes), then the one measure / report (b), then the result dict."""
     xy, quads, parents, labels, original = _grid_to_mesh(shells, keep, node, pinned)
@@ -2206,8 +2394,23 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         parents = [_parent_of(shells, Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4)) for q in quads]
         labels = None
         post_info["elements_before"] = n_before
-    ms = measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=area_domain,
+    w_base = list(warnings)
+    ms = measure_mesh(xy, quads, domain, cols, segs, p, w_base, area_domain=area_domain,
                       parents=parents, labels=labels, original=original, rim_cores=rim)
+    if p.split_opening_corners:
+        # an opening corner with no node gets one (dev 3); kept only if it removes an element over an opening and the shared hard checks are no worse
+        fixed = _split_opening_corners(xy, quads, parents, labels, original, area_domain if area_domain is not None else domain)
+        if fixed is not None:
+            from .tune import broken_count, broken_profile, profile_no_worse
+            w_alt = list(warnings)
+            ms2 = measure_mesh(fixed[0], fixed[1], domain, cols, segs, p, w_alt, area_domain=area_domain,
+                               parents=fixed[2], labels=fixed[3], original=fixed[4], rim_cores=rim)
+            if ms2["metrics"].get("elements_over_openings", 0) < ms["metrics"].get("elements_over_openings", 0) \
+                    and ms2["metrics"].get("kink_max_deg", 0.0) <= max(ms["metrics"].get("kink_max_deg", 0.0), 45.0) + 1e-6 \
+                    and broken_count(ms2["metrics"], p) <= broken_count(ms["metrics"], p) \
+                    and profile_no_worse(broken_profile(ms2["metrics"], p), broken_profile(ms["metrics"], p)):
+                (xy, quads, parents, labels, original), ms, w_base = fixed, ms2, w_alt
+    warnings[:] = w_base
     elements = []
     for ids, parent, pe in zip(quads, parents, ms["per_element"]):
         elements.append({

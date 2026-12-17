@@ -306,12 +306,31 @@ def test_gate_b_p1m_at_most_686_elements():
     assert r["metrics"]["columns_on_node"] == r["metrics"]["columns_total"]
 
 
-def test_r14_time_limit_stops_the_sweep_and_keeps_a_valid_mesh():
-    r = mesh_floor(p02_floor(), Params(**P02_PARAMS, r14_time_limit=0.0))
+def test_r14_rebuild_budget_stops_the_sweep_and_keeps_a_valid_mesh():
+    r = mesh_floor(p02_floor(), Params(**P02_PARAMS, r14_max_rebuilds=2))
     lm = r["line_merge"]
     assert lm["stopped_at_limit"] is True and lm["rebuilds"] <= 2
     m = r["metrics"]
     assert m["columns_on_node"] == m["columns_total"] and m["segments_fully_on_edges"] == m["segments_total"]
+
+
+def test_result_does_not_depend_on_the_clock(monkeypatch):
+    """Determinism: a very slow machine (every clock read jumps 1000 s) must give the identical mesh."""
+    import time
+    p = Params(**P02_PARAMS)
+    a = mesh_floor(p02_floor(), p)
+    tick = [0.0]
+
+    def slow():
+        tick[0] += 1000.0
+        return tick[0]
+    monkeypatch.setattr(time, "time", slow)
+    monkeypatch.setattr(time, "perf_counter", slow)
+    monkeypatch.setattr(time, "monotonic", slow)
+    b = mesh_floor(p02_floor(), p)
+    assert a["line_merge"]["stopped_at_limit"] is False and b["line_merge"]["stopped_at_limit"] is False
+    assert a["line_merge"]["dropped"] == b["line_merge"]["dropped"]
+    assert a["nodes"] == b["nodes"] and a["elements"] == b["elements"]
 
 
 def test_no_worse_is_per_rule_a_trade_between_rules_is_refused():
@@ -342,3 +361,30 @@ def test_original_nodes_are_kept_by_identity_through_the_final_passes():
     cols = {(c["x"], c["y"]) for c in p02_floor()["plan_columns"] if c.get("section") != "DriftRecorder"}
     orig = {(n["x"], n["y"]) for n in r["nodes"] if n["is_original"]}
     assert all(any(abs(x - cx) <= NODE_TOL and abs(y - cy) <= NODE_TOL for x, y in orig) for cx, cy in cols)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# dev session 3: an opening corner with no node gets one (Params.split_opening_corners)
+# P01 at the fixed settings used by the study ruler. Open points, NOT asserted away: the corners listed in P01_OPEN_CORNERS
+# have no node (the slab corner / wall-beam joint claims hold the lines 20-50 in off; fixing them needs extra lines).
+P01_OPEN_CORNERS = {(301, 588), (679, -1199), (679, -1525), (779, -1525), (893, -1525), (993, -1525), (993, -1182)}
+
+
+@pytest.mark.slow
+def test_p01_no_element_over_an_opening_and_the_big_corner_is_a_node():
+    from app.engine import _opening_corners, over_opening, real_openings
+    g = load("gravity", "p01")
+    g["plan_columns"] = load("target", "p01")["plan_columns"]
+    r = mesh_floor(g, Params(target_size=450, snap_tol=165, fill_size=380, conflict_aware=True, chains_first=True))
+    assert r["status"] == "SUCCEEDED"
+    pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in g["points"]}
+    domain = unary_union([Polygon([pts[u] for u in (s.get("vertices") or s.get("corners")) if u in pts]).buffer(0) for s in g["shells"]
+                          if s.get("section") not in Params().exclude_sections])
+    nodes = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
+    holes = real_openings(domain)
+    over = [e["local_uid"] for e in r["elements"] if over_opening(Polygon([nodes[u] for u in e["nodes"]]), holes)]
+    assert over == [], f"elements over an opening: {over}"
+    corners, _ = _opening_corners(domain)
+    missing = {(round(x), round(y)) for x, y in corners if min(((nx - x) ** 2 + (ny - y) ** 2) ** 0.5 for nx, ny in nodes.values()) > 0.5}
+    assert (1265, 1034) not in missing                       # the corner next to column 3214 that used to be bridged by one element
+    assert missing <= P01_OPEN_CORNERS, f"opening corners without a node that are not on the open list: {sorted(missing - P01_OPEN_CORNERS)}"

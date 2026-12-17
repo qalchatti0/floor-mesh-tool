@@ -36,7 +36,9 @@ def rect_floor():
 # Pre-1.8 test modules check the old rules / geometry on many floors; the R14 sweep and the final passes (1.8 defaults) only
 # add minutes there. They run with both switched off (line_merge=False, post_passes=False) - no assertion is changed. The 1.8
 # rules are covered in test_rules_1_8.py with the real defaults (P01 / P1M gates are marked slow).
-PRE_18_MODULES = {"test_engine", "test_fixed_geometry", "test_mesh_rules", "test_opening_growth", "test_shape_rules"}
+# test_opening_growth is NOT pinned (dev session 3): its hard-rule tests check the full 1.8 rule list and must run the engine as shipped
+# (R14 + post passes). Its golden digest and unit tests pass their old flags explicitly, so they never needed the pin.
+PRE_18_MODULES = {"test_engine", "test_fixed_geometry", "test_mesh_rules", "test_shape_rules"}
 
 
 @pytest.fixture(autouse=True)
