@@ -1,0 +1,3 @@
+# Test tools on top of requirements.txt (not installed on the server).
+-r requirements.txt
+pytest-xdist>=3.6

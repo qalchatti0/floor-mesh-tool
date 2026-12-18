@@ -16,6 +16,22 @@ def load(kind, story):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "slow: takes more than about 30 s (R14 on a large floor)")
+    config.addinivalue_line("markers", "xdist_group(name): tests that share one cached build run on the same worker")
+
+
+def pytest_collection_modifyitems(items):
+    """Parallel runs (pytest -n 16 --dist loadgroup): tests that read the same cached build stay on one worker, so no floor is built
+    twice. Without pytest-xdist the marks do nothing."""
+    for it in items:
+        mod = it.module.__name__.split(".")[-1]
+        args = it.callspec.params if hasattr(it, "callspec") else {}
+        if mod in ("test_mesh_rules", "test_shape_rules", "test_opening_growth") and "story" in args:
+            key = f"{mod}-{args['story']}-{args.get('pct', '')}"
+        elif mod == "test_rules_1_8" and "p02" in it.fixturenames:
+            key = "rules-p02"
+        else:
+            continue
+        it.add_marker(pytest.mark.xdist_group(key))
 
 
 @pytest.fixture

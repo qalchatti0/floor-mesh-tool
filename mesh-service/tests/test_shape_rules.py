@@ -92,7 +92,13 @@ def test_1_7_switches_off_give_the_1_6_mesh():
 
 @pytest.fixture(scope="module")
 def tuned_hand():
-    return {s: auto_tune(hand_cols(s)) for s in HAND_FLOORS}
+    shipped = Params()              # taken here, before conftest switches R14 and the final passes off for the single tests
+
+    class OnDemand(dict):           # a floor is tuned when its test asks for it, so parallel workers build only their own
+        def __missing__(self, s):
+            self[s] = auto_tune(hand_cols(s), shipped)
+            return self[s]
+    return OnDemand()
 
 
 @pytest.mark.parametrize("story", HAND_FLOORS)

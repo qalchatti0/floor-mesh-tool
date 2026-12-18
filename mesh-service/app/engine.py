@@ -99,6 +99,7 @@ from __future__ import annotations
 
 import math
 import time
+from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 
 from shapely.geometry import Point, Polygon, LineString, box
@@ -304,12 +305,16 @@ def fill(lines: list[float], h: float) -> list[float]:
 
 
 def nearest_index(arr: list[float], v: float) -> int:
-    # arr is sorted and short (< 200); a linear scan is clear and fast enough.
-    best = 0
-    for k in range(1, len(arr)):
-        if abs(arr[k] - v) < abs(arr[best] - v):
-            best = k
-    return best
+    # arr is sorted: the nearest value is one of the two around v; a tie goes to the lowest index
+    if not arr:
+        return 0
+    k = bisect_left(arr, v)
+    if k == len(arr) or (k > 0 and abs(arr[k - 1] - v) <= abs(arr[k] - v)):
+        k -= 1
+    d = abs(arr[k] - v)
+    while k > 0 and abs(arr[k - 1] - v) <= d:
+        k -= 1
+    return k
 
 
 WALL_STRIP_TOL = 6.0  # a line added right beside a wall line: it may merge only with something this close
@@ -390,6 +395,26 @@ def stab_axes(vx, vy, feats, min_sep=NODE_TOL, max_rounds=3, sep_x=None, sep_y=N
 # --------------------------------------------------------------------------
 # geometry helpers
 # --------------------------------------------------------------------------
+# The R14 sweep rebuilds a floor up to 250 times and only a few lines differ between two builds, so the same cells are measured again and
+# again. These caches hold PURE functions of the corner coordinates: the mesh is the same with or without them. Emptied when full.
+CACHE_MAX = 150_000
+_cell_cache: dict = {}        # corner coordinates -> (folded?, signed area, min angle, max angle)
+_domain_cache: dict = {}      # slab outline (wkb) -> {cell rectangle: (touches the slab?, kept?)}
+
+
+def _cells_on(domain):
+    """The cell cache of one slab outline (the last few outlines are held)."""
+    key = domain.wkb
+    got = _domain_cache.get(key)
+    if got is None:
+        if len(_domain_cache) >= 8:
+            _domain_cache.clear()
+        got = _domain_cache[key] = {}
+    elif len(got) > CACHE_MAX:
+        got.clear()
+    return got
+
+
 def signed_area(q):
     a = 0.0
     for k in range(len(q)):
@@ -891,10 +916,17 @@ class Grid:
 
     def _cell_state(self, ci, cj):
         """(folded?, signed area, min angle, max angle) of one cell as it stands now."""
-        q = [self.node[(ci, cj)], self.node[(ci + 1, cj)], self.node[(ci + 1, cj + 1)], self.node[(ci, cj + 1)]]
-        mn, _, convex, mx = quad_quality(q)
-        a = signed_area(q)
-        return (a <= 0 or not convex), a, mn, mx
+        node = self.node
+        p0, p1, p2, p3 = q = node[(ci, cj)], node[(ci + 1, cj)], node[(ci + 1, cj + 1)], node[(ci, cj + 1)]
+        key = (p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1])
+        got = _cell_cache.get(key)
+        if got is None:
+            mn, _, convex, mx = quad_quality(q)
+            a = signed_area(q)
+            if len(_cell_cache) >= CACHE_MAX:
+                _cell_cache.clear()
+            got = _cell_cache[key] = ((a <= 0 or not convex), a, mn, mx)
+        return got
 
     def _move_ok(self, nd, x, y, band=True):
         """
@@ -1677,7 +1709,7 @@ def _mesh_once(floor: dict, params: Params) -> dict:
             domain_boundary = domain.boundary
         grid = Grid(xs, ys)
         grid.ring = _outer_ring(xs, ys, domain, domain_prep, p.min_keep_fraction)
-        grid.active = _active_nodes(xs, ys, domain_prep)
+        grid.active = _active_nodes(xs, ys, domain, domain_prep)
         grid.kink_limit = float(p.kink_limit)
         grid.straight_last = False
         grid.col_on_edge = col_edge
@@ -1730,14 +1762,23 @@ def _mesh_once(floor: dict, params: Params) -> dict:
     def clip():
         """5. CLIP: the cells that lie on the slab, judged on the nodes as they stand now."""
         kept = set()
+        cache = _cells_on(domain)
         for i in range(nx - 1):
             for j in range(ny - 1):
-                q = Polygon(quad_of(i, j))
+                xy = tuple(quad_of(i, j))
+                if cache.get((xy, p.min_keep_fraction)):
+                    kept.add((i, j))
+                    continue
+                q = Polygon(xy)
                 if q.area <= 0 or not q.is_valid:
                     q = Polygon([(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])])
-                if not domain_prep.intersects(q):
-                    continue
-                if domain_prep.contains(q) or domain.intersection(q).area >= p.min_keep_fraction * q.area:
+                    xy = tuple(q.exterior.coords)[:4]
+                key = (xy, p.min_keep_fraction)
+                hit = cache.get(key)
+                if hit is None:
+                    hit = cache[key] = bool(domain_prep.intersects(q) and (
+                        domain_prep.contains(q) or domain.intersection(q).area >= p.min_keep_fraction * q.area))
+                if hit:
                     kept.add((i, j))
         return kept
 
@@ -1873,12 +1914,17 @@ def _outline_corners(domain):
     return sorted(set(out))
 
 
-def _active_nodes(xs, ys, domain_prep):
+def _active_nodes(xs, ys, domain, domain_prep):
     """Nodes of the un-bent grid cells that touch the slab (lines elsewhere carry no element)."""
     out = set()
+    cache = _cells_on(domain)
     for i in range(len(xs) - 1):
         for j in range(len(ys) - 1):
-            if domain_prep.intersects(box(xs[i], ys[j], xs[i + 1], ys[j + 1])):
+            key = (xs[i], ys[j], xs[i + 1], ys[j + 1])
+            hit = cache.get(key)
+            if hit is None:
+                hit = cache[key] = domain_prep.intersects(box(*key))
+            if hit:
                 out.update(((i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)))
     return out
 
@@ -1886,12 +1932,16 @@ def _active_nodes(xs, ys, domain_prep):
 def _outer_ring(xs, ys, domain, domain_prep, keep_fraction):
     """Nodes on the boundary of the kept region of the UN-bent grid."""
     used: dict = {}
+    cache = _cells_on(domain)
     for i in range(len(xs) - 1):
         for j in range(len(ys) - 1):
-            q = Polygon([(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])])
-            if not domain_prep.intersects(q):
-                continue
-            if domain_prep.contains(q) or domain.intersection(q).area >= keep_fraction * q.area:
+            key = (xs[i], ys[j], xs[i + 1], ys[j + 1], keep_fraction)
+            kept = cache.get(key)
+            if kept is None:
+                q = Polygon([(xs[i], ys[j]), (xs[i + 1], ys[j]), (xs[i + 1], ys[j + 1]), (xs[i], ys[j + 1])])
+                kept = cache[key] = bool(domain_prep.intersects(q) and (
+                    domain_prep.contains(q) or domain.intersection(q).area >= keep_fraction * q.area))
+            if kept:
                 for nd in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)):
                     used[nd] = used.get(nd, 0) + 1
     return {nd for nd, n in used.items() if n < 4}
@@ -2049,14 +2099,16 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     seg_full = 0
     seg_report = []
     domain_buf = domain.buffer(OPENING_BUF)
+    ends = [(nodes_out[a_ - 1], nodes_out[b_ - 1]) for (a_, b_) in edges]
+    runs_v = [(na, nb) for na, nb in ends if abs(na["x"] - nb["x"]) <= 3 * NODE_TOL]      # only these can lie along a vertical wall
+    runs_h = [(na, nb) for na, nb in ends if abs(na["y"] - nb["y"]) <= 3 * NODE_TOL]
     for sg in segs:
         vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
         c = sg["x1"] if vertical else sg["y1"]
         lo, hi = sorted((sg["y1"], sg["y2"]) if vertical else (sg["x1"], sg["x2"]))
         # rule M0: coverage is measured along the ORIGINAL drawn segment, no end tolerance
         spans = []
-        for (a_, b_) in edges:
-            na, nb = nodes_out[a_ - 1], nodes_out[b_ - 1]
+        for na, nb in runs_v if vertical else runs_h:
             if vertical:
                 if abs(na["x"] - c) <= NODE_TOL and abs(nb["x"] - c) <= NODE_TOL:
                     spans.append(tuple(sorted((na["y"], nb["y"]))))

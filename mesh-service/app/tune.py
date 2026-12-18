@@ -160,8 +160,8 @@ def _workers(n: int) -> int:
 
 
 def _build_many(floor: dict, params: list) -> list:
-    """mesh_floor(floor, p) for every p, in order. Parallel in worker processes (app._final_worker) when possible; any trouble
-    with a worker falls back to building that one in this process, so the result is the same either way."""
+    """mesh_floor(floor, p) for every p, in order. Parallel in worker processes (app._final_worker) when possible, each worker taking
+    every n-th one; any trouble with a worker falls back to building its share in this process, so the result is the same either way."""
     n = _workers(len(params))
     if n <= 1 or len(params) < 2:
         return [mesh_floor(floor, p) for p in params]
@@ -175,16 +175,20 @@ def _build_many(floor: dict, params: list) -> list:
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
 
-    def one(p):
+    def share(k):
+        mine = params[k::n]
         try:
-            proc = subprocess.run([sys.executable, "-m", "app._final_worker"], input=pickle.dumps((blob_floor, p), protocol=pickle.HIGHEST_PROTOCOL),
+            proc = subprocess.run([sys.executable, "-m", "app._final_worker"], input=pickle.dumps((blob_floor, mine, NEW_HARD_CHECKS), protocol=pickle.HIGHEST_PROTOCOL),
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=root, env=env, check=True)
             return pickle.loads(proc.stdout)
         except Exception:
-            return mesh_floor(floor, p)
+            return [mesh_floor(floor, p) for p in mine]
 
+    out = [None] * len(params)
     with ThreadPoolExecutor(max_workers=n) as ex:
-        return list(ex.map(one, params))
+        for k, rs in enumerate(ex.map(share, range(n))):
+            out[k::n] = rs
+    return out
 
 
 def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=None, finalists: int = FINALISTS) -> dict:
@@ -210,11 +214,12 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
         if ranked and min(ranked)[0][1] == 0:
             break
         candidates = [(h, f, aware) for h in sizes or SIZES for f in fractions or SNAP_FRACTIONS for aware in (True, False)]
-        for h, f, aware in candidates:
+        builds = _build_many(floor, [replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
+                                     for h, f, aware in candidates])
+        for (h, f, aware), r in zip(candidates, builds):
             # both ways of placing the grid lines are candidates: keeping close columns on separate
             # lines (grid-bend-1.3) saves columns on some floors, costs extra lines on others
             p = replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
-            r = mesh_floor(floor, p)
             if r["status"] != "SUCCEEDED":
                 continue
             m = r["metrics"]
