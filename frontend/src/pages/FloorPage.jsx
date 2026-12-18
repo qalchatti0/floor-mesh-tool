@@ -21,6 +21,7 @@ import LayerTogglePanel from '../components/LayerTogglePanel.jsx'
 import ShellInfoPanel from '../components/ShellInfoPanel.jsx'
 import IssuePanel from '../components/IssuePanel.jsx'
 import MeshParamsForm, { DEFAULT_PARAMS } from '../components/MeshParamsForm.jsx'
+import CopyMeshPanel from '../components/CopyMeshPanel.jsx'
 import LineEditPanel from '../components/LineEditPanel.jsx'
 import RunHistory from '../components/RunHistory.jsx'
 import RunReport from '../components/RunReport.jsx'
@@ -102,6 +103,14 @@ export default function FloorPage() {
     }
   }
 
+  // a mesh copied from another level arrives as a normal run: show it like one
+  async function meshCopied(newRun) {
+    setPending([]); setEditAxis(null)
+    await loadRuns()
+    setSelectedId(newRun.id)
+    setRun(newRun)
+  }
+
   // Undo mesh: back to the bare floor. Nothing is deleted - the runs stay in the history and can be
   // selected again; with no run selected the next Run mesh has no parent and no inherited line edits.
   function undoMesh() {
@@ -159,6 +168,7 @@ export default function FloorPage() {
             Undo mesh (start fresh)
           </button>
           {error && <p className="error-inline">{error}</p>}
+          <CopyMeshPanel floorId={floorId} onCopied={meshCopied} disabled={busy} />
           <RunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId}
                       compareIds={compareIds} onToggleCompare={toggleCompare} onDelete={deleteRun} />
           <ComparePanel data={compare} onClose={() => { setCompare(null); setCompareIds([]) }} />

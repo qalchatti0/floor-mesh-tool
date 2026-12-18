@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 import { useState } from 'react'
 import { api } from '../lib/api.js'
+import { mappingText } from '../lib/copyMesh.js'
 
 function Check({ ok, children }) {
   return <li className={ok ? 'pass' : 'fail'}>{ok ? '✓' : '✗'} {children}</li>

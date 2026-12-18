@@ -1,4 +1,4 @@
-import { assertFloorOwner, getFloorJson } from '../models/floorModel.js'
+import { assertFloorOwner, getFloorJson, getFloorProjectId } from '../models/floorModel.js'
 import * as Runs from '../models/meshRunModel.js'
 import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
@@ -37,6 +37,17 @@ function cleanParams(body) {
   return p
 }
 
+// Level mapping: both floors must be the user's and in one project. Returns the two floor JSONs (target first).
+async function mapFloors(db, userId, targetId, sourceFloorId) {
+  await assertFloorOwner(db, userId, targetId)
+  await assertFloorOwner(db, userId, sourceFloorId)
+  if (Number(sourceFloorId) === targetId) throw new ExpressError('pick another level to copy from', 400)
+  if ((await getFloorProjectId(db, sourceFloorId)) !== (await getFloorProjectId(db, targetId))) {
+    throw new ExpressError('both levels must be in the same project', 400)
+  }
+  return Promise.all([getFloorJson(db, targetId), getFloorJson(db, sourceFloorId)])
+}
+
 export function makeMeshRunController(db, meshClient) {
   return {
     async create(req, res) {
@@ -54,6 +65,40 @@ export function makeMeshRunController(db, meshClient) {
         Runs.insertRun(client, floorId, { params, auto_tune: !!req.body?.auto_tune, parent_run_id: parentId }, result))
       const run = await Runs.getRun(db, runId)
       res.status(201).json({ run })
+    },
+    // Copy the mesh of a run on another level of this project onto this floor (same layout only).
+    async mapFrom(req, res) {
+      const floorId = Number(req.params.floorId)
+      await assertFloorOwner(db, req.user.id, floorId)
+      const sourceId = req.body?.source_run_id
+      if (!/^\d+$/.test(String(sourceId ?? ''))) throw new ExpressError('source_run_id must be a mesh run id', 400)
+      const src = await Runs.assertRunOwner(db, req.user.id, sourceId)     // someone else's run: 404
+      const [floorB, floorA] = await mapFloors(db, req.user.id, floorId, src.floorId)
+      const source = await Runs.getRun(db, src.runId)
+      if (source.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be copied', 400)
+      const result = await meshClient.map(floorA, { nodes: source.nodes, elements: source.elements }, floorB, source.params || {})
+      if (result.status === 'FAILED') throw new ExpressError(result.rejection_reason, 502)
+      if (result.status !== 'SUCCEEDED') {      // layout differs, or the copy would break a rule: nothing is stored
+        return res.status(409).json({ error: result.rejection_reason, mapping: result.mapping || null })
+      }
+      // the new run records where it came from inside its params (no schema change)
+      result.params = { ...result.params, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
+      const runId = await withTransaction(db, (client) => Runs.insertRun(client, floorId, { params: result.params, auto_tune: false, parent_run_id: null }, result))
+      res.status(201).json({ run: await Runs.getRun(db, runId) })
+    },
+    // Read-only: can the mesh of another level be copied here? Which of its items differ?
+    async layoutCheck(req, res) {
+      const sourceFloorId = req.query.source_floor_id
+      if (!/^\d+$/.test(String(sourceFloorId ?? ''))) throw new ExpressError('query source_floor_id must be a floor id', 400)
+      const [floorB, floorA] = await mapFloors(db, req.user.id, Number(req.params.floorId), sourceFloorId)
+      const out = await meshClient.layout(floorA, floorB)
+      if (out.status === 'FAILED') throw new ExpressError(out.rejection_reason, 502)
+      res.json({ source_floor_id: Number(sourceFloorId), source_story: floorA.story_label, ...out })
+    },
+    // The levels of this project that have a successful run to copy from.
+    async mapSources(req, res) {
+      await assertFloorOwner(db, req.user.id, req.params.floorId)
+      res.json({ sources: await Runs.listMapSources(db, req.params.floorId) })
     },
     async index(req, res) {
       await assertFloorOwner(db, req.user.id, req.params.floorId)

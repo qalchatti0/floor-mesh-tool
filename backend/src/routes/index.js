@@ -15,6 +15,9 @@
 //   GET    /api/floors/:floorId          DELETE same URL
 //   GET    /api/floors/:floorId/mesh-runs?page=0
 //   POST   /api/floors/:floorId/mesh-runs       {params, auto_tune, parent_run_id}
+//   POST   /api/floors/:floorId/runs/map       {source_run_id}  copy a mesh from another level (same layout only)
+//   GET    /api/floors/:floorId/layout-check?source_floor_id=    read-only: same layout?
+//   GET    /api/floors/:floorId/map-sources     levels with a successful run to copy from
 //   GET    /api/mesh-runs/compare?a=&b=
 //   GET    /api/mesh-runs/:runId         DELETE same URL
 //   GET    /api/mesh-runs/:runId/export.xlsx
@@ -77,6 +80,10 @@ export function buildRouter({ db, meshClient }) {
   r.delete('/floors/:floorId', a(floors.destroy))
   r.get('/floors/:floorId/mesh-runs', a(runs.index))
   r.post('/floors/:floorId/mesh-runs', a(runs.create))
+
+  r.post('/floors/:floorId/runs/map', a(runs.mapFrom))
+  r.get('/floors/:floorId/layout-check', a(runs.layoutCheck))
+  r.get('/floors/:floorId/map-sources', a(runs.mapSources))
 
   r.get('/mesh-runs/compare', a(runs.compare))      // before /:runId so "compare" is not read as an id
   r.get('/mesh-runs/:runId', a(runs.show))

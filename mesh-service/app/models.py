@@ -79,3 +79,35 @@ class MeshRequest(BaseModel):
     floor: Floor
     params: MeshParams = MeshParams()
     auto_tune: bool = False
+
+
+class SourceNode(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    local_uid: int
+    x: float
+    y: float
+    is_original: bool = False
+
+
+class SourceElement(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    local_uid: int
+    nodes: list[int] = Field(min_length=4, max_length=4)
+
+
+class SourceMesh(BaseModel):
+    nodes: list[SourceNode] = Field(min_length=4)
+    elements: list[SourceElement] = Field(min_length=1)
+
+
+class MapRequest(BaseModel):
+    """Copy the mesh of source_floor onto target_floor. params = the settings the source mesh was made with."""
+    source_floor: Floor
+    source_mesh: SourceMesh
+    target_floor: Floor
+    params: MeshParams = MeshParams()
+
+
+class LayoutRequest(BaseModel):
+    floor_a: Floor
+    floor_b: Floor

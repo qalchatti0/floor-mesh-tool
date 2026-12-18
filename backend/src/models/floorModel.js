@@ -102,6 +102,13 @@ export async function assertFloorOwner(db, userId, floorId) {
   if (!rows[0]) throw new ExpressError('floor not found', 404)
 }
 
+// Which project a floor belongs to (level mapping only works between floors of one project).
+export async function getFloorProjectId(db, floorId) {
+  const { rows } = await db.query('SELECT project_id FROM floors WHERE id = $1', [floorId])
+  if (!rows[0]) throw new ExpressError('floor not found', 404)
+  return Number(rows[0].project_id)
+}
+
 export async function listFloors(db, projectId) {
   const { rows } = await db.query(
     `SELECT f.id, f.story_label, f.story_elev_z, f.source_filename, f.uploaded_at,
