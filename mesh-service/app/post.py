@@ -14,6 +14,8 @@ was not already there.
     b. collapse     remove a whole strip (chord) of quads narrower than 0.75 x max_side, narrowest first; elements on the
                     mesh boundary may keep sides up to edge_max_side, interior ones max_side.
     c. widen        Params.widen: slide free nodes to widen strips narrower than Params.min_strip.
+    line turns      Params.line_turns: one element per bay, a line needed only up to a column stops there (app/lineturn.py).
+    d. nudge, slide, e. follow   Params.outline_follow: the edge of the mesh follows the edge of the slab (app/outline.py).
 """
 from __future__ import annotations
 
@@ -46,9 +48,9 @@ MAX_COLLAPSES = 60       # strip-collapse restarts per floor (each restart re-ra
 
 
 # ---------------------------------------------------------------- scoring
-def _score(measure, params, xy, quads, target, rim):
+def _score(measure, params, xy, quads, target, rim, shape=True):
     m = measure(xy, quads, target, rim)
-    return {"m": m, "count": broken_count(m, params), "kinds": broken_kinds(m, params), "profile": broken_profile(m, params)}
+    return {"m": m, "count": broken_count(m, params, shape), "kinds": broken_kinds(m, params, shape), "profile": broken_profile(m, params, shape)}
 
 
 def _no_worse(new, cur):
@@ -342,7 +344,10 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
     rim = unary_union([c["poly"] for c in cores]) if cores else None
 
     def judge(pts, els, tgt=None):
-        return _score(measure, p, pts, els, tgt if tgt is not None else target, rim)
+        return _score(measure, p, pts, els, tgt if tgt is not None else target, rim, False)
+
+    def judge_edge(pts, els):           # the edge passes are judged with the shape rules too (30-150 deg corners, a line through every column)
+        return _score(measure, p, pts, els, target, rim)
 
     cur = judge(xy, quads)
 
@@ -383,6 +388,37 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
                 break
             info["widened"] = True
             xy, cur = w, st
+    # one element per bay: a line needed only up to a column turns out of the row there (app/lineturn.py)
+    if p.line_turns:
+        from . import lineturn, outline
+        hold = [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))] + list(outline._Outline(target).corners)
+        xy, quads, cur, info["line_turns"], info["line_turns_saved"], turn_nodes = lineturn.run(xy, quads, hold, segs, p, judge_edge, judge_edge(xy, quads), _no_worse)
+    # d. nudge and slide, e. follow: the edge of the mesh follows the edge of the slab (app/outline.py)
+    if p.outline_follow:
+        from . import outline
+        ol = outline._Outline(target)
+        at = [(c["x"], c["y"]) for c in cols]
+        plain_judge = judge_edge
+        drawn = outline.openings(domain)                  # the openings as drawn, not as grown
+        start = outline.over_openings(xy, quads, drawn)
+
+        def judge_edge(pts, els):
+            st = plain_judge(pts, els)
+            st["in_holes"] = outline.over_openings(pts, els, drawn)
+            return st
+
+        def edge_no_worse(new, old):                  # and the mesh never reaches further into a drawn opening than it did before these passes
+            return _no_worse(new, old) and all(n <= s + 0.5 for n, s in zip(new["in_holes"], start))
+        cur = judge_edge(xy, quads)
+
+        def better(new, old):
+            return edge_no_worse(new, old) and new["count"] < old["count"]
+        xy, cur, info["nodes_nudged"] = outline.nudge(xy, quads, geo, judge_edge, cur, better)
+        xy, cur, info["edge_nodes_slid"] = outline.slide(xy, quads, original, at, ol, judge_edge, cur, better)
+        xy, quads, cur, info["outline"] = outline.follow(xy, quads, original, at, segs, ol, p, judge_edge, cur, edge_no_worse, rim)
+        xy, cur, info["squared_up"] = outline.square_up(xy, quads, geo, p, judge_edge, cur, edge_no_worse, ol.corners)
+    if p.line_turns:
+        info["line_turn_bends"] = lineturn.bends_at(xy, quads, turn_nodes)
     xy, quads, ids = compact(xy, quads)
     original = {ids[n] for n in original if n in ids}
     return xy, quads, original, target, info

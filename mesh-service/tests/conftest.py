@@ -6,6 +6,7 @@ import pytest
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..")))
+os.environ.setdefault("MESH_TUNE_WORKERS", "2")      # the suite itself runs in parallel: 16 tests x 10 workers would swamp the machine
 FIXTURES = os.path.abspath(os.path.join(HERE, "..", "..", "fixtures"))
 
 

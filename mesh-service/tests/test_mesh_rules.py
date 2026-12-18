@@ -103,8 +103,8 @@ def test_close_nodes_are_reported_with_a_position(rect_floor):
 
 
 def test_every_element_warning_carries_a_position():
-    r = tuned("l03")
-    warns = [w for w in r["validation_warnings"] if w["kind"] == "ELEMENT"]
+    # l03 has no element warning left since its slabs are meshed one by one: look over the floors until some have one
+    warns = [w for s in ("l03", "l02", "l01", "l00", "p01") for w in tuned(s)["validation_warnings"] if w["kind"] == "ELEMENT"]
     assert warns and all("x" in w and "y" in w for w in warns)
 
 

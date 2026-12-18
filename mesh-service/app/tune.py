@@ -32,6 +32,7 @@ the search never hides a failure.
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import replace
 
@@ -47,12 +48,19 @@ BAND_SHARE = 0.05   # up to 5% of elements may sit outside 30-150 deg before ele
 
 SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
 SNAP_FRACTIONS = [0.3, 0.375, 0.45]
+log = logging.getLogger(__name__)
 KINK_COST = 2       # elements one line kink over 30 deg is worth in the score (M13)
+BROKEN_COST = 6     # elements one broken thing is worth between two finalists that BOTH break a rule
 KINK_HARD_COST = 6  # ... and one over 45 deg (on top of KINK_COST)
+OUTLINE_COST = 2    # ... and one piece of gap or overhang at the slab edge (_broken_cost)
+RECT_TARGET = 0.70  # M15: share of near-rectangular elements asked of a mesh that breaks a rule
 
 
-def hard_items(m: dict, params: Params | None = None) -> list[tuple[str, int, str]]:
-    """The hard rules a mesh breaks, as (kind, how many things, text). The one place the rules are written down."""
+def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> list[tuple[str, int, str]]:
+    """The hard rules a mesh breaks, as (kind, how many things, text). The one place the rules are written down.
+    shape=True adds the two shape rules the final-pass judges use (dev 4): no element corner outside 30-150 deg (angle_band)
+    and a mesh line through every column on a node, both ways (col_lines, the study ruler's R10). The parameter search (auto_tune's cheap ranking) and the
+    default callers keep the rule set without them, so the pre-dev-4 choices and tests are unchanged."""
     params = params or Params()
     out = []
     if m["columns_on_node"] < m["columns_total"]:
@@ -73,8 +81,15 @@ def hard_items(m: dict, params: Params | None = None) -> list[tuple[str, int, st
         out.append(("close_nodes", m["close_node_pairs"], f"{m['close_node_pairs']} node pair(s) closer than the minimum node spacing"))
     if m["zero_length_edges"]:
         out.append(("zero_edges", m["zero_length_edges"], f"{m['zero_length_edges']} zero-length edge(s)"))
+    if NEW_HARD_CHECKS and m.get("hanging_nodes", 0):
+        out.append(("hanging", m["hanging_nodes"], f"{m['hanging_nodes']} hanging node(s): elements not connected"))
     if NEW_HARD_CHECKS and m.get("kinks_all_over_45", 0):
         out.append(("kinks45", m["kinks_all_over_45"], f"{m['kinks_all_over_45']} line kink(s) over 45 deg"))
+    if NEW_HARD_CHECKS and shape and m.get("elements_outside_angle_band", 0):
+        out.append(("angle_band", m["elements_outside_angle_band"], f"{m['elements_outside_angle_band']} element(s) with a corner outside 30-150 deg"))
+    if NEW_HARD_CHECKS and shape and m.get("columns_lines_both", m["columns_on_node"]) < m["columns_on_node"]:
+        n = m["columns_on_node"] - m["columns_lines_both"]
+        out.append(("col_lines", n, f"{n} column(s) without a mesh line through them both ways"))
     if NEW_HARD_CHECKS and m.get("elements_aspect_over_15", 0):
         out.append(("aspect", m["elements_aspect_over_15"], f"{m['elements_aspect_over_15']} element(s) with aspect over {MAX_ASPECT:g}"))
     if NEW_HARD_CHECKS and m.get("longest_side_interior", 0.0) > params.max_side + 1e-6:
@@ -97,7 +112,7 @@ def hard_items(m: dict, params: Params | None = None) -> list[tuple[str, int, st
     return out
 
 
-def hard_checks(m: dict, params: Params | None = None) -> list[str]:
+def hard_checks(m: dict, params: Params | None = None, shape: bool = False) -> list[str]:
     """
     THE hard-check function: every rule a mesh must pass, as a list of what is broken (empty = passes).
     m = the metrics of any mesh (engine result["metrics"] or measure_mesh output); params gives the side limits.
@@ -105,32 +120,32 @@ def hard_checks(m: dict, params: Params | None = None) -> list[str]:
     (grid-bend-1.8) no all-node kink over 45 deg, aspect <= MAX_ASPECT, longest side within max_side (interior) /
     edge_max_side (elements on the mesh boundary).
     """
-    return [t for _, _, t in hard_items(m, params)]
+    return [t for _, _, t in hard_items(m, params, shape)]
 
 
 def broken_rules(m: dict, params: Params | None = None) -> list[str]:
     return hard_checks(m, params)
 
 
-def broken_count(m: dict, params: Params | None = None) -> int:
+def broken_count(m: dict, params: Params | None = None, shape: bool = False) -> int:
     """How many things break a hard rule (columns off a node, walls off the edges ...), not how many KINDS of rule.
     Each column, wall, bad element, kink over 45 and aspect-over-limit element counts one; the other rules count one each,
     except an outline gap / overhang, which counts one per 12 in of width and per 0.05 % of the slab."""
-    return sum(n for _, n, _ in hard_items(m, params))
+    return sum(n for _, n, _ in hard_items(m, params, shape))
 
 
-CORE_KINDS = frozenset({"columns", "walls", "bad_elements", "area", "min_angle", "max_angle", "close_nodes", "zero_edges"})   # the pre-1.8 rules
+CORE_KINDS = frozenset({"columns", "walls", "bad_elements", "area", "min_angle", "max_angle", "close_nodes", "zero_edges", "hanging"})   # the pre-1.8 rules, and connected elements
 
 
-def core_broken_count(m: dict, params: Params | None = None) -> int:
+def core_broken_count(m: dict, params: Params | None = None, shape: bool = False) -> int:
     """Things broken among the pre-1.8 rules (columns, walls, bad elements, area, angles, node spacing). These come BEFORE the
     1.8 rules (kinks, aspect, sides, gaps) in every ranking: a mesh that loses a column is never better than one that has a kink."""
-    return sum(n for k, n, _ in hard_items(m, params) if k in CORE_KINDS)
+    return sum(n for k, n, _ in hard_items(m, params, shape) if k in CORE_KINDS)
 
 
-def broken_profile(m: dict, params: Params | None = None) -> dict:
+def broken_profile(m: dict, params: Params | None = None, shape: bool = False) -> dict:
     """How many things are broken per KIND of hard rule: {kind: n}. 'No worse' = no kind has more than before."""
-    return {k: n for k, n, _ in hard_items(m, params)}
+    return {k: n for k, n, _ in hard_items(m, params, shape)}
 
 
 def profile_no_worse(new: dict, cur: dict) -> bool:
@@ -138,9 +153,19 @@ def profile_no_worse(new: dict, cur: dict) -> bool:
     return all(n <= cur.get(k, 0) for k, n in new.items())
 
 
-def broken_kinds(m: dict, params: Params | None = None) -> frozenset:
+def _broken_cost(m: dict, params: Params) -> float:
+    """What is wrong with a finalist that does not pass, in elements: BROKEN_COST per broken thing (the two shape rules included), OUTLINE_COST per
+    piece of gap or overhang at the slab edge, KINK_HARD_COST more per line kink over 45 deg, KINK_COST per element short of RECT_TARGET.
+    With one price for all, a spike at a column weighed no more than one small edge gap (l06_t3: 56 elements with 3 sharp kinks beat 63 with none)."""
+    prof = broken_profile(m, params, True)
+    edge = sum(n for k, n in prof.items() if k in ("outline_gap", "outline_over"))
+    skew = max(0.0, RECT_TARGET - (m.get("rect_share") or 0.0)) * m["element_count"]
+    return BROKEN_COST * (sum(prof.values()) - edge) + OUTLINE_COST * edge + KINK_HARD_COST * m.get("kinks_all_over_45", 0) + KINK_COST * skew
+
+
+def broken_kinds(m: dict, params: Params | None = None, shape: bool = False) -> frozenset:
     """Which KINDS of hard rule are broken (a set of short names)."""
-    return frozenset(k for k, _, _ in hard_items(m, params))
+    return frozenset(k for k, _, _ in hard_items(m, params, shape))
 
 
 FINALISTS = 9       # search candidates that get the full treatment (R14 thin-bay merge + final passes)
@@ -149,6 +174,7 @@ FINALISTS_TOP = 3   # of them, the top three by the plain score; the rest are th
 # top three the best cheap candidate of each other target size is finished too. Each is one independent build; they run in parallel worker
 # processes when the machine has the cores. The answer never depends on how many workers there are.
 MAX_WORKERS = 10
+WORKER_TIMEOUT = 900      # s; a worker that hangs is stopped and its share is built in this process
 
 
 def _workers(n: int) -> int:
@@ -179,9 +205,11 @@ def _build_many(floor: dict, params: list) -> list:
         mine = params[k::n]
         try:
             proc = subprocess.run([sys.executable, "-m", "app._final_worker"], input=pickle.dumps((blob_floor, mine, NEW_HARD_CHECKS), protocol=pickle.HIGHEST_PROTOCOL),
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=root, env=env, check=True)
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root, env=env, check=True, timeout=WORKER_TIMEOUT)
             return pickle.loads(proc.stdout)
-        except Exception:
+        except Exception as e:
+            why = (getattr(e, "stderr", None) or b"").decode("utf-8", "replace").strip().splitlines()[-1:]
+            log.warning("auto_tune worker %d failed (%s %s); building its %d meshes in this process", k, type(e).__name__, " ".join(why), len(mine))
             return [mesh_floor(floor, p) for p in mine]
 
     out = [None] * len(params)
@@ -206,6 +234,18 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     """
     base = base or Params()
+    if base.split_slabs:
+        from .engine import join_slabs, slab_parts
+        parts = slab_parts(floor, base)
+        if len(parts) > 1:                  # separate slabs: each is tuned on its own, then they are put together
+            each = [auto_tune(f, replace(base, split_slabs=False, keep_target=True), sizes, fractions, finalists) for f in parts]
+            r = join_slabs(floor, base, each)
+            if r is not None:
+                tun = [e["tuning"] for e in each]
+                lead = max(range(len(each)), key=lambda k: each[k]["metrics"]["slab_area"])
+                r["tuning"] = {"trials": [t for u in tun for t in u["trials"]], "chosen": tun[lead]["chosen"], "chosen_per_slab": [u["chosen"] for u in tun],
+                               "finalists": [f for u in tun for f in u["finalists"]], "passed_all_rules": broken_count(r["metrics"], base) == 0}
+                return r
     search_base = replace(base, line_merge=False, post_passes=False)
     trials = []
     ranked = []
@@ -265,10 +305,16 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
             if r["status"] == "SUCCEEDED":
                 m = r["metrics"]
                 finals.append(((core_broken_count(m, base), broken_count(m, base), m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)), len(finals), q, r))
+
+    def rank(t):
+        """First no core rule broken and no element over an opening. A mesh that passes every rule always comes first, the one with the fewest elements. When none passes, one broken thing is worth
+        BROKEN_COST elements: 597 elements with 26 broken things is not better than 379 with 27 (floor l02, dev 4)."""
+        (core, broken, score), i = t[0], t[1]
+        return core, t[3]["metrics"].get("elements_over_openings", 0), broken > 0, score + (_broken_cost(t[3]["metrics"], base) if broken else 0), i
     if not finals:
         finals = [((core_broken_count(r["metrics"], base), broken_count(r["metrics"], base), 0), 0, replace(p, line_merge=base.line_merge, post_passes=base.post_passes), r)
                   for _, _, p, r, _ in ranked[:1]]
-    finals.sort(key=lambda t: t[:2])
+    finals.sort(key=rank)
     best = finals[0]
     _, _, p, r = best
     r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol, "conflict_aware": p.conflict_aware,
@@ -276,5 +322,5 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                    "finalists": [{"target_size": q.target_size, "snap_tol": q.snap_tol, "conflict_aware": q.conflict_aware,
                                   "chains_first": q.chains_first, "broken": k[1], "core_broken": k[0], "score": k[2],
                                   "element_count": rr["metrics"]["element_count"]} for k, _, q, rr in finals],
-                   "passed_all_rules": best[0][1] == 0}
+                   "passed_all_rules": broken_count(best[3]["metrics"], base) == 0}
     return r

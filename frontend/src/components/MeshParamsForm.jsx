@@ -53,7 +53,7 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
         <small className="muted">Off removes the slab inside a wall core that holds no wall, beam or column.</small>
         <label htmlFor="edge_max_side">Max side at slab edge (in)</label>
         <input id="edge_max_side" name="edge_max_side" type="number" min="300" max="1000" step="10" value={value.edge_max_side} onChange={handleChange}
-               title="Longest side allowed for an element on the edge of the mesh. 300 to 1000, default 520." />
+               title="Longest side allowed for an element on the edge of the mesh. 300 to 1000, default 560." />
         <label htmlFor="min_strip">Min strip width (in)</label>
         <input id="min_strip" name="min_strip" type="number" min="50" max="400" step="10" value={value.min_strip} onChange={handleChange}
                title="A strip of elements narrower than this is a thin strip the mesher widens or merges. 50 to 400, default 200." />

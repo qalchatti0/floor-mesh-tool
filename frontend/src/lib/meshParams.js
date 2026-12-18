@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 export const DEFAULT_PARAMS = {
   target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, exclude_drift: true,
-  mesh_core_slab: true, edge_max_side: 520, min_strip: 200,
+  mesh_core_slab: true, edge_max_side: 560, min_strip: 200,
 }
 
 // [min, max] of each numeric user setting

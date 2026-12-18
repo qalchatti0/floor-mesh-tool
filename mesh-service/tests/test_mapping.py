@@ -254,3 +254,21 @@ def test_p02_map_is_deterministic(p02):
     a, src = p02
     b = real_floor("p03")
     assert map_mesh(src, a, b, FIXED) == map_mesh(src, a, b, FIXED)
+
+
+def test_a_copy_that_breaks_a_rule_more_often_than_the_source_is_refused(rect_floor, monkeypatch):
+    """Not only a new KIND of broken rule: one more wall off the mesh edges is refused too."""
+    from app import mapping
+    real, calls = mapping._measure, []
+
+    def fake(*a, **k):
+        ms, w, par = real(*a, **k)
+        calls.append(1)
+        ms["metrics"]["segments_total"] = 3
+        ms["metrics"]["segments_fully_on_edges"] = 2 if len(calls) == 1 else 1        # the source misses one wall, the copy two
+        return ms, w, par
+    src = mesh_floor(rect_floor, Params())
+    assert map_mesh(src, rect_floor, copy.deepcopy(rect_floor), Params())["status"] == "SUCCEEDED"
+    monkeypatch.setattr(mapping, "_measure", fake)
+    r = map_mesh(src, rect_floor, copy.deepcopy(rect_floor), Params())
+    assert r["status"] == "REJECTED" and "walls" in r["rejection_reason"]

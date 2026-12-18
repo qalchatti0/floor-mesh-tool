@@ -29,7 +29,7 @@ from shapely.prepared import prep
 
 from . import post
 from .engine import ENGINE_VERSION, Params, _parent_of, measure_mesh, real_openings
-from .tune import broken_kinds, hard_checks
+from .tune import broken_profile, hard_checks
 
 LAYOUT_TOL = 0.5      # in: how far two levels may differ and still count as the same layout
 ON_TOL = 0.01         # in: a node this close to a column / line of A is "on" it (same as the engine's NODE_TOL)
@@ -299,7 +299,7 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
          floor_a, floor_b (floor JSON as for mesh_floor), params (the Params the source mesh was built with)
     OUT: a result shaped like mesh_floor's (status SUCCEEDED, nodes, elements, metrics, validation_warnings, params)
          plus "mapping": {"source_story", "max_node_move_in", "nodes_moved", "layout"}.
-         A layout that differs, a mesh that is not 1..n, or a copy that breaks a kind of rule the source does not break
+         A layout that differs, a mesh that is not 1..n, or a copy that breaks any rule more often than the source does
          gives a REJECTED result with the reason, like mesh_floor does.
     """
     p = params or Params()
@@ -334,12 +334,14 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
 
     ms_a, _, _ = _measure(xy_a, quads, floor_a, p, original, off, parents=False)
     ms_b, warnings, parents = _measure(xy_b, quads, floor_b, p, original, off_b)
-    new_kinds = sorted(broken_kinds(ms_b["metrics"], p) - broken_kinds(ms_a["metrics"], p))
+    # no rule may be broken more often than on the source, the shape rules (corner angles, a line through every column) included
+    had = broken_profile(ms_a["metrics"], p, True)
+    worse = sorted(k for k, n in broken_profile(ms_b["metrics"], p, True).items() if n > had.get(k, 0))
     mapping = {**layout_info, "max_node_move_in": round(longest, 4), "nodes_moved": moved}
-    if new_kinds:
-        why = [t for t in hard_checks(ms_b["metrics"], p)]
-        return _rejected(f"the copied mesh breaks a rule on {floor_b['story_label']} that the source mesh does not break on "
-                         f"{floor_a['story_label']} ({', '.join(new_kinds)}): " + "; ".join(why), mapping)
+    if worse:
+        why = [t for t in hard_checks(ms_b["metrics"], p, True)]
+        return _rejected(f"the copied mesh breaks a rule on {floor_b['story_label']} more than the source mesh does on "
+                         f"{floor_a['story_label']} ({', '.join(worse)}): " + "; ".join(why), mapping)
 
     elements = []
     for ids_, parent, pe in zip(quads, parents, ms_b["per_element"]):

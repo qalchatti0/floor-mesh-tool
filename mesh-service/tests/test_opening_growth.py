@@ -92,7 +92,7 @@ def test_zero_percent_with_1_7_off_is_identical_to_grid_bend_1_5_on_every_floor(
     monkeypatch.setattr(tune, "NEW_HARD_CHECKS", False)   # the 1.8 hard checks are not part of the 1.5 rule set
     with open(os.path.join(HERE, "golden_grid_bend_1_5.json")) as f:
         golden = json.load(f)["sha256_geometry_of_auto_tune_default"]
-    r = tune.auto_tune(load("gravity", story), Params(fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False))
+    r = tune.auto_tune(load("gravity", story), Params(fair_lines=False, outline_corners=False, fill_size=0.0, hole_tight=0.0, straight_last=False, outline_snap=False, line_merge=False, post_passes=False, split_slabs=False))
     assert geom_digest(r) == golden[story]
     assert not any(w["kind"] == "OPENING" for w in r["validation_warnings"])
 

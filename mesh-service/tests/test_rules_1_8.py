@@ -36,9 +36,9 @@ def p02():
 def test_version_and_defaults():
     p = Params()
     assert ENGINE_VERSION == "grid-bend-1.8"
-    assert (p.fill_size, p.hole_tight, p.straight_last, p.outline_snap) == (420.0, 12.0, True, True)
+    assert (p.fill_size, p.hole_tight, p.straight_last, p.outline_snap) == (550.0, 12.0, True, True)
     assert p.drop_lines == ()
-    assert (p.max_side, p.edge_max_side) == (450.0, 520.0)
+    assert (p.max_side, p.edge_max_side) == (560.0, 560.0)          # owner 12-17
 
 
 def test_old_flags_give_a_different_mesh_than_the_defaults():
@@ -172,11 +172,11 @@ def test_hard_checks_flag_the_new_rules():
             "kinks_all_over_45": 0, "elements_aspect_over_15": 0, "longest_side_interior": 400.0, "longest_side_edge": 500.0}
     p = Params()
     assert hard_checks(base, p) == [] and broken_count(base, p) == 0
-    for key, val in (("kinks_all_over_45", 2), ("elements_aspect_over_15", 1), ("longest_side_interior", 460.0), ("longest_side_edge", 521.0)):
+    for key, val in (("kinks_all_over_45", 2), ("elements_aspect_over_15", 1), ("longest_side_interior", 561.0), ("longest_side_edge", 561.0)):
         m = dict(base, **{key: val})
         assert len(hard_checks(m, p)) == 1 and broken_count(m, p) >= 1, key
     assert MAX_ASPECT == 15.0
-    assert hard_checks(dict(base, longest_side_edge=560.0), Params(edge_max_side=600.0)) == []
+    assert hard_checks(dict(base, longest_side_edge=590.0), Params(edge_max_side=600.0)) == []
 
 
 # ------------------------------------------------------------ R14 thin-bay merge + final passes (steps 4-5), Gate B numbers on P02
@@ -186,7 +186,7 @@ def test_r14_reports_what_it_dropped(p02):
     assert set(lm) == {"dropped", "rebuilds", "seconds", "stopped_at_limit", "fell_back_to_plain", "rejected_merge"}
     assert lm["rebuilds"] >= len(lm["dropped"]) > 0
     assert all(a in ("X", "Y") and isinstance(c, float) for a, c in lm["dropped"])
-    assert r["metrics"]["element_count"] < 559      # fewer elements than without R14
+    assert r["metrics"]["element_count"] < 515      # fewer elements than without R14
 
 
 def test_gate_b_p02_with_the_prototype_settings(p02):
@@ -195,7 +195,9 @@ def test_gate_b_p02_with_the_prototype_settings(p02):
     assert m["element_count"] <= 386
     assert hard_checks(m, Params(**P02_PARAMS)) == []
     assert m["max_aspect"] <= MAX_ASPECT
-    assert m["kinks_all_over_45"] == 0 and m["kinks_all_over_30"] <= 7
+    # owner 12-17: the cap stays 7, leaving out only the bend every line turn has at its own new node (post.line_turn_bends)
+    assert m["kinks_all_over_45"] == 0 and m["kinks_all_over_30"] - r["post"]["line_turn_bends"] <= 7
+    assert r["post"]["line_turn_bends"] <= r["post"]["line_turns"]
     assert m["columns_on_node"] == m["columns_total"] and m["segments_fully_on_edges"] == m["segments_total"]
 
 
@@ -285,7 +287,7 @@ def test_post_passes_never_move_a_column_or_a_wall(p02_plain):
 
 def test_r14_off_gives_a_plain_build():
     r = mesh_floor(p02_floor(), Params(**P02_PARAMS, line_merge=False, post_passes=False))
-    assert "line_merge" not in r and "post" not in r and r["metrics"]["element_count"] == 559
+    assert "line_merge" not in r and "post" not in r and r["metrics"]["element_count"] == 515      # 559 with the 450 in limit (560 in: owner 12-17)
 
 
 @pytest.mark.slow
@@ -295,15 +297,6 @@ def test_gate_b_p01_with_the_prototype_settings():
     p = Params(target_size=450, snap_tol=165, conflict_aware=True, chains_first=True, fill_size=380)
     r = mesh_floor(g, p)
     assert r["metrics"]["element_count"] <= 412 and hard_checks(r["metrics"], p) == []
-
-
-@pytest.mark.slow
-def test_gate_b_p1m_at_most_686_elements():
-    g = load("gravity", "p1m")
-    p = Params(target_size=450, snap_tol=165, conflict_aware=True, chains_first=True, fill_size=380)
-    r = mesh_floor(g, p)
-    assert r["metrics"]["element_count"] <= 686
-    assert r["metrics"]["columns_on_node"] == r["metrics"]["columns_total"]
 
 
 def test_r14_rebuild_budget_stops_the_sweep_and_keeps_a_valid_mesh():
@@ -388,3 +381,16 @@ def test_p01_no_element_over_an_opening_and_the_big_corner_is_a_node():
     missing = {(round(x), round(y)) for x, y in corners if min(((nx - x) ** 2 + (ny - y) ** 2) ** 0.5 for nx, ny in nodes.values()) > 0.5}
     assert (1265, 1034) not in missing                       # the corner next to column 3214 that used to be bridged by one element
     assert missing <= P01_OPEN_CORNERS, f"opening corners without a node that are not on the open list: {sorted(missing - P01_OPEN_CORNERS)}"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# dev session 4. (P1M is out of scope, owner 12-17: no slab floor in P3D, never meshed by hand.)
+def test_hard_checks_flag_angle_band_and_column_lines():
+    base = {"columns_total": 2, "columns_on_node": 2, "columns_lines_both": 2, "segments_total": 1, "segments_fully_on_edges": 1, "bad_elements": 0,
+            "area_error": 0.0, "min_angle_deg": 80.0, "max_angle_deg": 100.0, "close_node_pairs": 0, "zero_length_edges": 0,
+            "elements_outside_angle_band": 0}
+    p = Params()
+    assert hard_checks(base, p, True) == []
+    assert len(hard_checks(dict(base, elements_outside_angle_band=2), p, True)) == 1
+    assert broken_count(dict(base, columns_lines_both=1), p, True) == 1 and len(hard_checks(dict(base, columns_lines_both=1), p, True)) == 1
+    assert hard_checks(dict(base, elements_outside_angle_band=2, columns_lines_both=0), p) == []      # the default rule set (parameter search, public callers) is unchanged

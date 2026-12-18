@@ -6,7 +6,7 @@
 //      It never throws for a service problem: a run that could not reach the
 //      engine is still recorded (status FAILED) so the history shows it.
 // ---------------------------------------------------------------------------
-const DEFAULT_TIMEOUT_MS = 120000   // auto-tune on a 300-element floor takes ~3 s; the big podium ~30 s worst case
+const DEFAULT_TIMEOUT_MS = 290000   // auto-tune takes about 1 min on a parking level and 2-4 min on the largest; fetch itself gives up at 300 s
 
 export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://localhost:8000') {
   // Render hands one service another's address as "host:port" with no scheme.
