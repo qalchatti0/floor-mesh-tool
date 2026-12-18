@@ -359,3 +359,17 @@ def test_wall_along_an_opening_edge_is_on_mesh_edges():
     r = mesh_floor(inside, Params(target_size=300.0, snap_tol=90.0))
     assert r["metrics"]["segments_fully_on_edges"] == 1
     assert any("slab opening" in w["reason"] for w in r["validation_warnings"])
+
+
+# ---------------------------------------------------------------- separate slabs (gate C, 12-18)
+@pytest.mark.parametrize("story", FLOORS)
+def test_no_element_lies_on_top_of_another(story):
+    """Measured here from the nodes and elements alone, not from the engine's own metric."""
+    from shapely.geometry import Polygon
+    from shapely.strtree import STRtree
+    r = tuned(story)
+    xy = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
+    polys = [Polygon([xy[u] for u in e["nodes"]]) for e in r["elements"]]
+    tree = STRtree(polys)
+    bad = [(i + 1, int(j) + 1) for i, g in enumerate(polys) for j in tree.query(g) if j > i and g.intersection(polys[j]).area > 1.0]
+    assert bad == [] and r["metrics"]["overlapping_elements"] == 0

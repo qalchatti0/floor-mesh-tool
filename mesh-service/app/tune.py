@@ -83,6 +83,8 @@ def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> li
         out.append(("zero_edges", m["zero_length_edges"], f"{m['zero_length_edges']} zero-length edge(s)"))
     if NEW_HARD_CHECKS and m.get("hanging_nodes", 0):
         out.append(("hanging", m["hanging_nodes"], f"{m['hanging_nodes']} hanging node(s): elements not connected"))
+    if NEW_HARD_CHECKS and m.get("overlapping_elements", 0):
+        out.append(("overlap", m["overlapping_elements"], f"{m['overlapping_elements']} element(s) on top of another element or slab"))
     if NEW_HARD_CHECKS and m.get("kinks_all_over_45", 0):
         out.append(("kinks45", m["kinks_all_over_45"], f"{m['kinks_all_over_45']} line kink(s) over 45 deg"))
     if NEW_HARD_CHECKS and shape and m.get("elements_outside_angle_band", 0):
@@ -134,7 +136,7 @@ def broken_count(m: dict, params: Params | None = None, shape: bool = False) -> 
     return sum(n for _, n, _ in hard_items(m, params, shape))
 
 
-CORE_KINDS = frozenset({"columns", "walls", "bad_elements", "area", "min_angle", "max_angle", "close_nodes", "zero_edges", "hanging"})   # the pre-1.8 rules, and connected elements
+CORE_KINDS = frozenset({"columns", "walls", "bad_elements", "area", "min_angle", "max_angle", "close_nodes", "zero_edges", "hanging", "overlap"})   # the pre-1.8 rules, connected elements, none on top of another
 
 
 def core_broken_count(m: dict, params: Params | None = None, shape: bool = False) -> int:
@@ -161,6 +163,13 @@ def _broken_cost(m: dict, params: Params) -> float:
     edge = sum(n for k, n in prof.items() if k in ("outline_gap", "outline_over"))
     skew = max(0.0, RECT_TARGET - (m.get("rect_share") or 0.0)) * m["element_count"]
     return BROKEN_COST * (sum(prof.values()) - edge) + OUTLINE_COST * edge + KINK_HARD_COST * m.get("kinks_all_over_45", 0) + KINK_COST * skew
+
+
+def finalist_rank(m: dict, params: Params) -> tuple:
+    """The order of finished meshes: no core rule broken, no element over an opening, every rule passed, then fewest elements plus what is wrong."""
+    core, broken = core_broken_count(m, params), broken_count(m, params)
+    score = m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)
+    return core, m.get("elements_over_openings", 0), broken > 0, score + (_broken_cost(m, params) if broken else 0)
 
 
 def broken_kinds(m: dict, params: Params | None = None, shape: bool = False) -> frozenset:
@@ -235,7 +244,7 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     """
     base = base or Params()
     if base.split_slabs:
-        from .engine import join_slabs, slab_parts
+        from .engine import better_whole, join_slabs, slab_parts
         parts = slab_parts(floor, base)
         if len(parts) > 1:                  # separate slabs: each is tuned on its own, then they are put together
             each = [auto_tune(f, replace(base, split_slabs=False, keep_target=True), sizes, fractions, finalists) for f in parts]
@@ -245,7 +254,7 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                 lead = max(range(len(each)), key=lambda k: each[k]["metrics"]["slab_area"])
                 r["tuning"] = {"trials": [t for u in tun for t in u["trials"]], "chosen": tun[lead]["chosen"], "chosen_per_slab": [u["chosen"] for u in tun],
                                "finalists": [f for u in tun for f in u["finalists"]], "passed_all_rules": broken_count(r["metrics"], base) == 0}
-                return r
+            return better_whole(r, lambda: auto_tune(floor, replace(base, split_slabs=False), sizes, fractions, finalists), base)
     search_base = replace(base, line_merge=False, post_passes=False)
     trials = []
     ranked = []

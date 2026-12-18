@@ -399,12 +399,13 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
         ol = outline._Outline(target)
         at = [(c["x"], c["y"]) for c in cols]
         plain_judge = judge_edge
-        drawn = outline.openings(domain)                  # the openings as drawn, not as grown
-        start = outline.over_openings(xy, quads, drawn)
+        from .engine import over_openings
+        drawn = outline.openings(domain)      # the openings as drawn, not as grown
+        start = over_openings(xy, quads, drawn)
 
         def judge_edge(pts, els):
             st = plain_judge(pts, els)
-            st["in_holes"] = outline.over_openings(pts, els, drawn)
+            st["in_holes"] = over_openings(pts, els, drawn)
             return st
 
         def edge_no_worse(new, old):                  # and the mesh never reaches further into a drawn opening than it did before these passes

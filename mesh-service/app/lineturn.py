@@ -183,7 +183,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
         done = False
         tried = 0
         for neg, _, _, s, nxy, nq in _candidates(xy, quads, keep, on_wall, p.max_side, p.edge_max_side):
-            sig = (round(xy[s][0], 1), round(xy[s][1], 1), neg, round(sum(v[0] for v in nxy.values()), 1), len(nq))
+            sig = (round(xy[s][0], 1), round(xy[s][1], 1), neg, round(sum(v[0] for v in nxy.values()), 1), round(sum(v[1] for v in nxy.values()), 1), len(nq))
             if sig in refused:
                 continue
             tried += 1

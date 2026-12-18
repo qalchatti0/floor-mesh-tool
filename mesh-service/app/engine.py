@@ -104,6 +104,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+import shapely
 from shapely.geometry import Point, Polygon, LineString, box
 from shapely.ops import unary_union
 from shapely.prepared import prep
@@ -1484,9 +1485,9 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if p.split_slabs:
         parts = slab_parts(floor, p)
         if len(parts) > 1:
-            got = join_slabs(floor, p, [mesh_floor(f, replace(p, split_slabs=False, keep_target=True)) for f in parts])
-            if got is not None:
-                return got
+            one = replace(p, split_slabs=False)
+            got = join_slabs(floor, p, [mesh_floor(f, replace(one, keep_target=True)) for f in parts])
+            return better_whole(got, lambda: mesh_floor(floor, one), p)
     if not p.line_merge:
         return _mesh_once(floor, p)
     r = _merge_lines(floor, p)
@@ -1536,6 +1537,47 @@ def slab_parts(floor, p):
         for k in [k for k in range(len(big)) if big[k].distance(ln) <= 1.0] or [nearest(ln)]:
             parts[k]["plan_segments"].append(g)
     return parts
+
+
+def _clear_overlap(xy, quads, slab_of, doms, cols, segs, p):
+    """Each slab is meshed on its own, so an element may reach over the joint onto the slab beside it (l01, l02, l04). Pull those edges back
+    (outline.clear_neighbour): first with every slab corner held, then, where elements still overlap, with the corners free. Returns xy."""
+    from . import outline, post
+    from .tune import profile_no_worse
+    els = [[q for q in quads if slab_of[q[0]] == k] for k in range(len(doms))]
+
+    def area(k):
+        return unary_union([shapely.make_valid(Polygon([xy[u] for u in q])) for q in els[k]])
+    order = [(k, False) for k in range(len(doms))] + [(k, True) for k in reversed(range(len(doms)))]
+    for k, corners in order:
+        if not overlapping_pairs(xy, quads):
+            break
+        out = unary_union([area(i) for i in range(len(doms)) if i != k])
+        near = doms[k].buffer(1.0)
+        cs = [c for c in cols if near.contains(Point(c["x"], c["y"]))]
+        sg = [g for g in segs if near.intersects(LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]))]
+
+        def judge(pts, quads_):
+            a, b, _ = post.compact(pts, quads_)
+            return post._score(lambda *_: measure_mesh(a, b, doms[k], cs, sg, p, [], area_domain=doms[k], keep_out=out, pairs=False)["metrics"],
+                               p, pts, quads_, doms[k], None)
+        own = {u: xy[u] for q in els[k] for u in q}
+        got, _, _ = outline.clear_neighbour(own, els[k], [(c["x"], c["y"]) for c in cs], sg, outline._Outline(doms[k], out), out, p, judge,
+                                            judge(own, els[k]), profile_no_worse, corners)
+        xy = {**xy, **got}
+    return xy
+
+
+def better_whole(joined, build_whole, p):
+    """The joined slabs, unless they could not be joined or still break a core rule (overlap, hanging node, lost wall ...): then the floor is also
+    built in one piece and the better of the two is used."""
+    from .tune import core_broken_count, finalist_rank
+    if joined is not None and core_broken_count(joined["metrics"], p) == 0:
+        return joined
+    whole = build_whole()
+    if joined is None or (whole["status"] == "SUCCEEDED" and finalist_rank(whole["metrics"], p) < finalist_rank(joined["metrics"], p)):
+        return whole
+    return joined
 
 
 def _clear_joint(xy, quads, slab_of, fixed, segs, clear=0.6):
@@ -1596,22 +1638,53 @@ def join_slabs(floor, p, results):
     segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
     cores = post.find_cores(segs, domain, cols)
     rim = unary_union([c["poly"] for c in cores]) if cores else None
-    # two slab corners closer than the minimum node spacing (3 in across a joint on l01) share one node, as they do without the split
-    swap = {}
+    # two slab corners closer than the minimum node spacing (3 in across a joint on l01) share one node, as they do without the split. A node on a
+    # column, a wall or a beam never moves, and a merge stays only when no rule is broken more often.
+    from .tune import broken_profile, core_broken_count, profile_no_worse
     fixed = [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))]
+    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
+    target = unary_union(targets)
+
+    def held(u):
+        return any(math.dist(xy[u], q) <= NODE_TOL for q in fixed) or any(ln.distance(Point(xy[u])) <= 0.5 for ln in lines)
+
+    def state(els):
+        a, b, _ = post.compact(xy, els)
+        m = measure_mesh(a, b, domain, cols, segs, p, [], area_domain=target, rim_cores=rim)["metrics"]
+        # closing the joint covers the joint itself, so the two edge-gap rules do not judge it
+        return core_broken_count(m, p), {k: n for k, n in broken_profile(m, p, True).items() if k not in ("outline_gap", "outline_over")}
+
+    def merged(els, pairs):
+        to = {gone: keep for keep, gone in pairs}
+        return [[to.get(u, u) for u in q] for q in els]
+    if overlapping_pairs(xy, quads):
+        xy = _clear_overlap(xy, quads, slab_of, targets, cols, segs, p)
+    merges, seen = [], set()
     for a, b, _ in _close_pairs([{"local_uid": u, "x": x, "y": y} for u, (x, y) in xy.items()], float(p.min_node_spacing)):
         a, b = sorted((a["local_uid"], b["local_uid"]))
-        held = [any(math.dist(xy[u], q) <= NODE_TOL for q in fixed) for u in (a, b)]
-        if slab_of[a] != slab_of[b] and a not in swap and b not in swap and a not in swap.values() and b not in swap.values() and not all(held):
-            keep, gone = (b, a) if held[1] else (a, b)
-            swap[gone] = keep
-    if swap:
-        original |= {swap[u] for u in original if u in swap}
-        xy, quads, ids = post.compact(xy, [[swap.get(u, u) for u in q] for q in quads])
+        if slab_of[a] == slab_of[b] or {a, b} & seen or (held(a) and held(b)):
+            continue
+        merges.append((b, a) if held(b) else (a, b))
+        seen |= {a, b}
+    used = []
+    if merges:                 # all together first: one merge alone can leave the next node hanging on a half-closed joint
+        now = state(quads)
+        for group in [merges] + ([[m] for m in merges] if len(merges) > 1 else []):
+            if used == merges:
+                break
+            new = merged(quads, group)
+            st = state(new)
+            if st[0] < now[0] and profile_no_worse(st[1], now[1]):
+                quads, now = new, st
+                used += group
+        original |= {keep for keep, gone in used if gone in original}
+    if used:
+        xy, quads, ids = post.compact(xy, quads)
         original = {ids[u] for u in original if u in ids}
         slab_of = {ids[u]: k for u, k in slab_of.items() if u in ids}
+    fixed += _outline_corners(domain)
     _clear_joint(xy, quads, slab_of, fixed, segs)
-    ms = measure_mesh(xy, quads, domain, cols, segs, p, pre, area_domain=unary_union(targets), parents=[at[id(q)] for q in recs],
+    ms = measure_mesh(xy, quads, domain, cols, segs, p, pre, area_domain=target, parents=[at[id(q)] for q in recs],
                       original=original, rim_cores=rim)
     lead = max(results, key=lambda r: r["metrics"]["slab_area"])
     out = {k: v for k, v in lead.items() if k != "target"}
@@ -1629,6 +1702,10 @@ def join_slabs(floor, p, results):
                              "seconds": round(sum(m["seconds"] for m in lm), 2), "stopped_at_limit": any(m["stopped_at_limit"] for m in lm),
                              "fell_back_to_plain": any(m["fell_back_to_plain"] for m in lm),
                              "rejected_merge": next((m["rejected_merge"] for m in lm if m["rejected_merge"]), None)}
+    posts = [r["post"] for r in results if "post" in r]
+    if posts:                  # counts over the whole floor, not of the largest slab
+        out["post"] = {k: (any(q.get(k) for q in posts) if isinstance(v, bool) else sum(q.get(k, 0) for q in posts) if isinstance(v, (int, float))
+                           else {n: sum(q.get(k, {}).get(n, 0) for q in posts) for n in v} if isinstance(v, dict) else v) for k, v in posts[0].items()}
     out["slabs"] = [{"elements": len(r["elements"]), "bounds": [round(v, 1) for v in from_wkb(r["target"]["slab"]).bounds]} for r in results]
     return out
 
@@ -2188,14 +2265,15 @@ def _hanging_nodes(nodes, boundary, tol=0.5):
     return [(ids[j], es[i]) for i, j in zip(*np.nonzero(hit)) if ids[j] not in es[i]]
 
 
-def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, parents=None, labels=None, original=(), rim_cores=None):
+def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, parents=None, labels=None, original=(), rim_cores=None, keep_out=None, pairs=True):
     """
     (b) the one measure / report function: works on any (xy, quads) mesh, whoever made it.
 
     IN : xy {id: (x, y)}, quads [[id, ...]], domain (the real slab), cols, segs, p (Params), warnings (list, appended to),
          area_domain (the target slab; defaults to domain), parents (slab record per quad, for the straddle warning),
          labels (name per quad for warnings), original (ids of input-feature nodes), rim_cores (wall cores: unmeshed
-         slab rims narrower than 50 in inside them are not an outline gap)
+         slab rims narrower than 50 in inside them are not an outline gap), keep_out (what a separate slab beside this one
+         takes: no element may lie on it), pairs (False = skip the element-on-element check, for the trial moves)
     OUT: {"nodes": [...], "per_element": [{area, min_angle, aspect, longest_side, boundary}], "metrics": {...}}
     """
     bad = 0
@@ -2366,6 +2444,12 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     # grid-bend-1.8: wall ends (the study ruler's R11) and elements over openings (R13)
     ends_ok, ends_total = _wall_ends(segs, nodes_out, edges, om["mesh"])
     over_open = _elements_over_openings(xy_out, quads_out, domain)
+    overlaps = overlapping_pairs(xy_out, quads_out) if pairs else []
+    for i, j, a in overlaps:
+        u = quads_out[i]
+        warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
+                         "x": round(sum(xy_out[n][0] for n in u) / len(u), 1), "y": round(sum(xy_out[n][1] for n in u) / len(u), 1)})
+    on_next = over_openings(xy_out, quads_out, [keep_out], each=True)[0] if keep_out is not None and not keep_out.is_empty else []
     gap_widest = max([pc["width"] for pc in om["gaps"] if pc["area"] > 100.0] or [0.0])
     # conformity: an edge used by one element must be on the outside boundary.
     boundary_edges_used = sum(1 for v in edges.values() if v == 1)
@@ -2406,6 +2490,8 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "wall_ends_total": ends_total,
         "wall_ends_ok": ends_ok,
         "elements_over_openings": over_open,
+        "overlapping_elements": len(overlaps) + sum(1 for a in on_next if a > OVERLAP_TOL),
+        "neighbour_area": round(sum(a for a in on_next if a > OVERLAP_TOL), 1),
     }
     return {"nodes": nodes_out, "per_element": per_element, "metrics": metrics}
 
@@ -2485,6 +2571,36 @@ def over_opening(poly, holes):
             if a > 0.01 * poly.area and a > 144.0:
                 return True
     return False
+
+
+OVERLAP_TOL = 1.0         # sq in
+
+
+def over_openings(xy, quads, holes, each=False):
+    """Area of the mesh over each of these polygons: [sq in], one number per polygon (each=True: one list per polygon with every element's area)."""
+    if not holes:
+        return []
+    polys = shapely.make_valid(shapely.polygons([[xy[u] for u in q] for q in quads]))          # a trial move can twist an element
+    out = []
+    for h in holes:
+        a = np.zeros(len(polys))
+        near = shapely.intersects(polys, h)
+        if near.any():
+            a[near] = shapely.area(shapely.intersection(polys[near], h))
+        out.append(a.tolist() if each else float(a.sum()))
+    return out
+
+
+def overlapping_pairs(xy, quads):
+    """Elements that lie on top of each other over more than OVERLAP_TOL: [(index, index, sq in)]. Neighbours only share sides."""
+    if len(quads) < 2:
+        return []
+    polys = shapely.make_valid(shapely.polygons([[xy[u] for u in q] for q in quads]))
+    i, j = shapely.STRtree(polys).query(polys, predicate="intersects")
+    keep = i < j
+    i, j = i[keep], j[keep]
+    a = shapely.area(shapely.intersection(polys[i], polys[j]))
+    return sorted((int(x), int(y), float(z)) for x, y, z in zip(i, j, a) if z > OVERLAP_TOL)
 
 
 def _elements_over_openings(xy, quads, domain):
@@ -2660,7 +2776,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
 
         def measure(pxy, pquads, target, rim_cores):
             cxy, cq, _ = post.compact(pxy, pquads)
-            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores)["metrics"]
+            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores, pairs=False)["metrics"]
 
         n_before = len(quads)
         xy, quads, original, area_domain, post_info = post.run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnings)

@@ -10,7 +10,7 @@ from shapely.geometry import Polygon
 
 from app import outline as ol
 from app import post
-from app.engine import Params, measure_mesh, mesh_floor, slab_parts
+from app.engine import Params, measure_mesh, mesh_floor, over_openings, slab_parts
 from app.tune import CORE_KINDS, auto_tune, broken_profile
 
 
@@ -233,8 +233,8 @@ def test_the_mesh_over_an_opening_is_measured_one_by_one():
     xy, quads, _ = grid([0, 300, 600], [0, 300])
     dom = Polygon([(0, 0), (600, 0), (600, 300), (0, 300)], [[(250, 100), (320, 100), (320, 200), (250, 200)], [(400, 100), (450, 100), (450, 200), (400, 200)],
                                                             [(500, 100), (505, 100), (505, 110), (500, 110)]])          # the last one is a crack
-    assert ol.over_openings(xy, quads, ol.openings(dom)) == [pytest.approx(7000.0), pytest.approx(5000.0)]
-    assert ol.over_openings(xy, quads[:1], ol.openings(dom)) == [pytest.approx(5000.0), 0.0]
+    assert over_openings(xy, quads, ol.openings(dom)) == [pytest.approx(7000.0), pytest.approx(5000.0)]
+    assert over_openings(xy, quads[:1], ol.openings(dom)) == [pytest.approx(5000.0), 0.0]
 
 
 @pytest.mark.slow
@@ -244,4 +244,53 @@ def test_the_edge_passes_stay_out_of_a_drawn_opening_when_openings_grow():
     f = load("gravity", "p01")
     r = mesh_floor(f, Params(opening_growth=10, target_size=450, snap_tol=135.0, conflict_aware=True, chains_first=True))
     xy = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
-    assert max(ol.over_openings(xy, [e["nodes"] for e in r["elements"]], real_holes(f))) < 1.0
+    assert max(over_openings(xy, [e["nodes"] for e in r["elements"]], real_holes(f))) < 1.0
+
+
+# ---------------------------------------------------------------- separate slabs: gate C findings, 12-18
+def side_by_side(gap, cols, segs=()):
+    w = 1000
+    rects = [(0, 0, w, 800), (w + gap, 0, 2 * w + gap, 800)]
+    pts, shells = [], []
+    for k, (a, b, c, d) in enumerate(rects):
+        ids = [f"p{k}_{i}" for i in range(4)]
+        pts += [{"uid": u, "x": x, "y": y} for u, (x, y) in zip(ids, ((a, b), (c, b), (c, d), (a, d)))]
+        shells.append({"uid": f"s{k}", "vertices": ids, "section": "SLAB"})
+    return {"story_label": "J", "points": pts, "shells": shells,
+            "plan_columns": [{"uid": f"c{i}", "x": x, "y": y, "section": "C"} for i, (x, y) in enumerate(cols)],
+            "plan_segments": [{"uid": f"w{i}", "kind": k, "x1": a, "y1": b, "x2": c, "y2": d} for i, (k, a, b, c, d) in enumerate(segs)]}
+
+
+WEST = [(x, y) for x in (200, 500, 800) for y in (100, 400, 700)]
+
+
+def test_elements_on_top_of_each_other_are_counted_and_break_a_core_rule():
+    from app.engine import overlapping_pairs
+    from app.tune import core_broken_count, hard_checks
+    xy = {1: (0, 0), 2: (100, 0), 3: (100, 100), 4: (0, 100), 5: (90, 0), 6: (200, 0), 7: (200, 100), 8: (90, 100)}
+    quads = [[1, 2, 3, 4], [5, 6, 7, 8]]
+    assert [(i, j, round(a)) for i, j, a in overlapping_pairs(xy, quads)] == [(0, 1, 1000)]
+    dom = Polygon([(0, 0), (200, 0), (200, 100), (0, 100)])
+    warnings = []
+    m = measure_mesh(xy, quads, dom, [], [], Params(), warnings)["metrics"]
+    assert m["overlapping_elements"] == 1 and core_broken_count(m, Params()) >= 1
+    assert any("on top of" in t for t in hard_checks(m, Params())) and any("lies on top of" in w["reason"] for w in warnings)
+
+
+def test_neighbours_that_share_a_side_do_not_overlap():
+    from app.engine import overlapping_pairs
+    xy = {1: (0, 0), 2: (100, 0), 3: (100, 100), 4: (0, 100), 5: (200, 0), 6: (200, 100)}
+    assert overlapping_pairs(xy, [[1, 2, 3, 4], [2, 5, 6, 3]]) == []
+
+
+def test_closing_a_joint_never_pulls_a_node_off_a_wall():
+    f = side_by_side(3, WEST + [(x + 1003, y) for x, y in WEST], [("WALL", 1003, 100, 1003, 700)])
+    m = mesh_floor(f, Params())["metrics"]
+    assert m["segments_fully_on_edges"] == m["segments_total"] == 1
+    assert m["hanging_nodes"] == 0 and m["overlapping_elements"] == 0
+
+
+@pytest.mark.parametrize("gap", [0.4, 3])
+def test_closing_a_joint_leaves_no_hanging_node(gap):
+    m = mesh_floor(side_by_side(gap, WEST), Params())["metrics"]
+    assert m["hanging_nodes"] == 0 and m["overlapping_elements"] == 0 and m["close_node_pairs"] == 0

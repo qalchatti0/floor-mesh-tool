@@ -20,8 +20,6 @@ from __future__ import annotations
 import collections
 import math
 
-import shapely
-
 from shapely.ops import unary_union
 from shapely.geometry import LineString, Point, Polygon
 from shapely.prepared import prep
@@ -87,12 +85,14 @@ def _shape_ok(new, old=None):
 
 
 class _Outline:
-    def __init__(self, domain):
+    def __init__(self, domain, keep_out=None):
         self.domain = domain
         self.prep = prep(domain)
         self.rings = []
         self.corners = []
         holes = [Polygon(r) for poly in getattr(domain, "geoms", [domain]) for r in getattr(poly, "interiors", ()) if Polygon(r).area >= 144.0]
+        if keep_out is not None and not keep_out.is_empty:          # the slab beside this one is as closed to the mesh as an opening
+            holes.append(keep_out)
         self.holes = unary_union(holes) if holes else None
         for poly in getattr(domain, "geoms", [domain]):
             for ring in [poly.exterior] + list(poly.interiors):
@@ -141,18 +141,6 @@ def openings(domain):
     return [Polygon(r) for poly in getattr(domain, "geoms", [domain]) for r in getattr(poly, "interiors", ()) if Polygon(r).area >= 144.0]
 
 
-def over_openings(xy, quads, holes):
-    """Area of the mesh over each opening: [sq in]. One number per opening, so a gain at one never pays for a loss at another."""
-    if not holes:
-        return []
-    polys = shapely.make_valid(shapely.polygons([[xy[u] for u in q] for q in quads]))          # a trial move can twist an element
-    out = []
-    for h in holes:
-        near = polys[shapely.intersects(polys, h)]
-        out.append(float(shapely.area(shapely.intersection(near, h)).sum()) if len(near) else 0.0)
-    return out
-
-
 class _Mesh:
     """The mesh being edited, with the elements around every node and an overlap check."""
 
@@ -194,6 +182,78 @@ class _Mesh:
             if i not in skip and self.polys[i].intersection(poly).area > 1.0:
                 return True
         return False
+
+
+# ---------------------------------------------------------------- off the slab next door
+def clear_neighbour(xy, quads, cols, segs, outline, keep_out, p, judge, cur, profile_no_worse, corners=False):
+    """Pull the mesh back where an element reaches over the joint onto the slab beside it: the free edge nodes of that element slide along their own slab
+    edge or step back from it. A small gap at the joint is the price, never another broken rule; columns and walls stay, and so
+    do slab corners unless corners=True (the last resort).
+    Returns (xy, judgement, nodes moved)."""
+    m = _Mesh(xy, quads, p)
+    walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
+    moved, refused = 0, set()
+
+    def fixed(u):
+        P = Point(m.xy[u])
+        return any(math.dist(m.xy[u], c) <= ON_EDGE for c in cols) or any(w.distance(P) <= ON_EDGE for w in walls) \
+            or (not corners and any(math.dist(m.xy[u], c) <= 1.0 for c in outline.corners))
+
+    def over(poly):
+        return poly.intersection(keep_out).area if poly.intersects(keep_out) else 0.0
+    for _ in range(200):
+        bad = sorted(((round(over(g), 1), i) for i, g in enumerate(m.polys) if over(g) > 1.0), reverse=True)
+        tries = []
+        for _, i in bad:
+            rim = [u for u in m.quads[i] if u in m.nb and not fixed(u)]
+            sets = [(u,) for u in rim] + [(a, b) for k, a in enumerate(rim) for b in rim[k + 1:] if b in m.nb[a]]
+            for us in sets:
+                inner = {u: [v for q in m.around[u] for v in m.quads[q] if v not in m.nb or v not in m.nb[u]] for u in us}
+                moves = [{us[0]: q} for q in outline.near(m.xy[us[0]])] if len(us) == 1 else []
+                for d in (2.0, 5.0, 10.0, 20.0, 35.0, 60.0):          # straight back from the joint
+                    back = {}
+                    for u in us:
+                        P = Point(m.xy[u])
+                        near = keep_out.exterior.interpolate(keep_out.exterior.project(P)) if keep_out.geom_type == "Polygon" else \
+                            min((g.exterior.interpolate(g.exterior.project(P)) for g in keep_out.geoms if g.geom_type == "Polygon"), key=P.distance)
+                        tx, ty = [sum(m.xy[v][k] for v in inner[u]) / max(1, len(inner[u])) - m.xy[u][k] for k in (0, 1)]
+                        L = math.hypot(tx, ty)
+                        nx, ny = m.xy[u][0] - near.x, m.xy[u][1] - near.y
+                        N = math.hypot(nx, ny)
+                        if N > 1.0 and not keep_out.contains(P) and nx * tx + ny * ty > 0:
+                            back[u] = (m.xy[u][0] + d * nx / N, m.xy[u][1] + d * ny / N)
+                        elif L > 1.0:
+                            back[u] = (m.xy[u][0] + d * tx / L, m.xy[u][1] + d * ty / L)
+                    if len(back) == len(us):
+                        moves.append(back)
+                els = sorted({k for u in us for k in m.around[u]})
+                old = [_shape(m.pts(m.quads[k]), m.limit(m.quads[k])) for k in els]
+                was = sum(over(m.polys[k]) for k in els)
+                for mv in moves:
+                    key = tuple((u, round(q[0], 1), round(q[1], 1)) for u, q in sorted(mv.items()))
+                    if key in refused or any(math.dist(q, m.xy[v]) < MIN_STEP for u, q in mv.items() for v in m.nb[u] if v not in mv):
+                        continue
+                    if not all(_shape_ok(_shape(m.pts(m.quads[k], mv), m.limit(m.quads[k])), o) for k, o in zip(els, old)):
+                        continue
+                    polys = [m.poly(m.quads[k], mv) for k in els]
+                    left = sum(a for a in map(over, polys) if a > 1.0)
+                    if left < was - 1.0 and not any(m.overlaps(g, set(els)) for g in polys):
+                        tries.append((round(left - was, 1) if left > 1.0 else -1e9, round(sum(outline.misfit(g) for g in polys) - sum(outline.misfit(m.polys[k]) for k in els), 1), key, mv))
+            if tries:
+                break
+        done = False
+        for _, _, key, mv in sorted(tries, key=lambda t: t[:3])[:12]:
+            st = judge({**m.xy, **mv}, m.quads)
+            rest = lambda s: {k: n for k, n in s["profile"].items() if k not in ("outline_gap", "outline_over")}
+            if st["m"]["neighbour_area"] < cur["m"]["neighbour_area"] - 0.5 and profile_no_worse(rest(st), rest(cur)):
+                m.xy, cur, done = {**m.xy, **mv}, st, True
+                m.refresh()
+                moved += len(mv)
+                break
+            refused.add(key)
+        if not done and not tries:
+            break
+    return m.xy, cur, moved
 
 
 # ---------------------------------------------------------------- d. nudge, slide
