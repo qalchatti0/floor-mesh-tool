@@ -22,6 +22,7 @@ import ShellInfoPanel from '../components/ShellInfoPanel.jsx'
 import IssuePanel from '../components/IssuePanel.jsx'
 import MeshParamsForm, { DEFAULT_PARAMS } from '../components/MeshParamsForm.jsx'
 import CopyMeshPanel from '../components/CopyMeshPanel.jsx'
+import { runParams } from '../lib/meshParams.js'
 import LineEditPanel from '../components/LineEditPanel.jsx'
 import RunHistory from '../components/RunHistory.jsx'
 import RunReport from '../components/RunReport.jsx'
@@ -81,14 +82,7 @@ export default function FloorPage() {
       const body = {
         auto_tune: autoTune,
         parent_run_id: allEdits.length && run ? run.id : null,
-        params: {
-          target_size: Number(params.target_size),
-          snap_tol: Number(params.snap_tol),
-          wall_snap_tol: Number(params.wall_snap_tol),
-          opening_growth: Number(params.opening_growth) || 0,
-          exclude_column_sections: params.exclude_drift ? ['DriftRecorder'] : [],
-          line_edits: allEdits,
-        },
+        params: runParams(params, allEdits),
       }
       const d = await api.createRun(floorId, body)
       setPending([])

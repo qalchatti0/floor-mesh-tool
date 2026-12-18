@@ -73,6 +73,10 @@ class MeshParams(BaseModel):
     exclude_column_sections: list[str] = ["DriftRecorder"]
     exclude_column_uids: list[str] = []
     opening_growth: float = Field(0.0, ge=0, le=20)   # grid-bend-1.6: % an opening side may move outward
+    # step 8: user settings (names and units as engine.Params)
+    mesh_core_slab: bool = True                        # False removes the slab inside cores that hold no wall / beam / column
+    edge_max_side: float = Field(520.0, ge=300, le=1000)   # in: longest side of an element on the mesh edge
+    min_strip: float = Field(200.0, ge=50, le=400)         # in: a strip narrower than this is a thin strip
 
 
 class MeshRequest(BaseModel):

@@ -6,7 +6,9 @@
 // what lets the page also send the line edits and the parent run id with the
 // same request.
 // ---------------------------------------------------------------------------
-export const DEFAULT_PARAMS = { target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, exclude_drift: true }
+import { DEFAULT_PARAMS, inRange } from '../lib/meshParams.js'
+
+export { DEFAULT_PARAMS }     // FloorPage and the tests import the defaults from here
 
 export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, disabled }) {
   function handleChange(e) {
@@ -16,8 +18,9 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
   const h = Number(value.target_size)
   const s = Number(value.snap_tol)
   const invalid = !(h > 0) || !(s >= 0) || s >= h / 2
-  const g = Number(value.opening_growth)
-  const badGrowth = !(g >= 0 && g <= 20)
+  const badGrowth = value.opening_growth !== '' && !inRange(value.opening_growth, 'opening_growth')   // empty = 0
+  const badEdge = !inRange(value.edge_max_side, 'edge_max_side')
+  const badStrip = !inRange(value.min_strip, 'min_strip')
 
   return (
     <div className="panel">
@@ -41,12 +44,28 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
                title="How far a bare opening side may move outward (% of the opening width / depth) so an existing grid line can form its edge. 0 = openings exactly as drawn." />
         <small className="muted">0 = openings exactly as drawn. Up to 20 % larger lets a grid line form the edge.</small>
       </fieldset>
+      {/* user settings, kept whether or not auto-tune is on */}
+      <fieldset disabled={disabled} className="params">
+        <label className="check">
+          <input type="checkbox" name="mesh_core_slab" checked={value.mesh_core_slab} onChange={handleChange} />
+          Mesh slab inside cores
+        </label>
+        <small className="muted">Off removes the slab inside a wall core that holds no wall, beam or column.</small>
+        <label htmlFor="edge_max_side">Max side at slab edge (in)</label>
+        <input id="edge_max_side" name="edge_max_side" type="number" min="300" max="1000" step="10" value={value.edge_max_side} onChange={handleChange}
+               title="Longest side allowed for an element on the edge of the mesh. 300 to 1000, default 520." />
+        <label htmlFor="min_strip">Min strip width (in)</label>
+        <input id="min_strip" name="min_strip" type="number" min="50" max="400" step="10" value={value.min_strip} onChange={handleChange}
+               title="A strip of elements narrower than this is a thin strip the mesher widens or merges. 50 to 400, default 200." />
+      </fieldset>
       <label className="check">
         <input type="checkbox" name="exclude_drift" checked={value.exclude_drift} onChange={handleChange} disabled={disabled} />
         Ignore DriftRecorder frames (not real columns)
       </label>
       {!autoTune && invalid && <p className="error-inline">s must be less than half of h.</p>}
       {badGrowth && <p className="error-inline">Opening tolerance must be between 0 and 20 %.</p>}
+      {badEdge && <p className="error-inline">Max side at slab edge must be between 300 and 1000 in.</p>}
+      {badStrip && <p className="error-inline">Min strip width must be between 50 and 400 in.</p>}
     </div>
   )
 }

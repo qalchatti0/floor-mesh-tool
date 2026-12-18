@@ -23,6 +23,18 @@ function cleanParams(body) {
     if (!Number.isFinite(g) || g < 0 || g > 20) throw new ExpressError('opening_growth must be a number from 0 to 20 (percent)', 400)
     p.opening_growth = g
   }
+  // step 8: user settings. mesh_core_slab is a yes / no; the two sizes are in inches with the ranges the engine API enforces too
+  if (body?.params?.mesh_core_slab !== undefined) {
+    if (typeof body.params.mesh_core_slab !== 'boolean') throw new ExpressError('mesh_core_slab must be true or false', 400)
+    p.mesh_core_slab = body.params.mesh_core_slab
+  }
+  for (const [k, lo, hi] of [['edge_max_side', 300, 1000], ['min_strip', 50, 400]]) {
+    if (body?.params?.[k] !== undefined && body.params[k] !== '') {
+      const v = Number(body.params[k])
+      if (!Number.isFinite(v) || v < lo || v > hi) throw new ExpressError(`${k} must be a number from ${lo} to ${hi} (inches)`, 400)
+      p[k] = v
+    }
+  }
   for (const k of ['exclude_sections', 'exclude_column_sections', 'exclude_column_uids']) {
     if (Array.isArray(body?.params?.[k])) p[k] = body.params[k].map(String)
   }
