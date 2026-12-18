@@ -43,7 +43,7 @@ def shifted(floor, dx=0.0, dy=0.0, col_dx=0.0):
 # ------------------------------------------------------------------ layout_compare
 def test_identical_floor_is_the_same(rect_floor):
     r = layout_compare(rect_floor, copy.deepcopy(rect_floor))
-    assert r == {"same": True, "differences": [], "max_shift_in": 0.0}
+    assert r == {"same": True, "differences": [], "notes": [], "max_shift_in": 0.0}
 
 
 def test_small_shift_is_the_same_and_reported(rect_floor):
@@ -226,20 +226,18 @@ def test_p02_to_p03(p02):
 
 
 @pytest.mark.slow
-def test_p02_to_p04_is_refused_for_the_missing_beam_and_maps_without_it(p02):
-    """P04 has no beam 3470 (a 64 in stub on P02): by the rule 'walls and beams must match' P04 is NOT the P02 layout and is refused.
-    With that one beam taken out of P02's input the two layouts are the same and the copy meets every guarantee."""
+def test_p02_to_p04_notes_the_beam_only_p02_has(p02):
+    """P04 has no beam 3470 (a 64 in stub on P02). A beam only the source has is a note, not a difference: the copy meets every guarantee.
+    The other way round (the target has a beam the source mesh has no line for) is refused."""
     a, src = p02
     b = real_floor("p04")
     lay = layout_compare(a, b)
-    assert not lay["same"] and any("3470" in d for d in lay["differences"]) and len(lay["differences"]) <= 2
-    assert map_mesh(src, a, b, FIXED)["status"] == "REJECTED"
-    a2 = copy.deepcopy(a)
-    a2["plan_segments"] = [g for g in a2["plan_segments"] if str(g["uid"]) != "3470"]
-    lay2 = layout_compare(a2, b)
-    assert lay2["same"], lay2["differences"]
-    out = map_mesh(src, a2, b, FIXED)
-    check_mapped(a2, src, b, out, lay2)
+    assert lay["same"], lay["differences"]
+    assert len(lay["notes"]) == 1 and "3470" in lay["notes"][0]
+    out = map_mesh(src, a, b, FIXED)
+    check_mapped(a, src, b, out, lay)
+    back = layout_compare(b, a)
+    assert not back["same"] and any("3470" in d for d in back["differences"])
     print("p04 max node move", out["mapping"]["max_node_move_in"], "in; elements", len(out["elements"]), "nodes moved", out["mapping"]["nodes_moved"])
 
 

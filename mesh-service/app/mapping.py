@@ -147,8 +147,15 @@ def _match(floor_a, floor_b):
                 diffs.append(f"... and {len(miss) - SHOW} more {what} on {lab} without a match")
 
     leftovers("columns", cols_a, cols_b, cols, lambda c: f"{c['uid']} at ({c['x']:.1f}, {c['y']:.1f})")
-    leftovers("walls and beams", segs_a, segs_b, segs,
-              lambda g: f"{g['kind'].lower()} {g['uid']} ({g['x1']:.1f}, {g['y1']:.1f})-({g['x2']:.1f}, {g['y2']:.1f})")
+
+    def seg_where(g):
+        return f"{g['kind'].lower()} {g['uid']} ({g['x1']:.1f}, {g['y1']:.1f})-({g['x2']:.1f}, {g['y2']:.1f})"
+    # a beam only the source level has is harmless: the copied mesh keeps a line the target does not need. It is told, not refused.
+    # (A wall, or a beam only the TARGET has, is a real difference: the mesh would have no line for it.)
+    extra = [k for k, g in enumerate(segs_a) if k not in segs and g["kind"] == "BEAM"]
+    notes = [f"{seg_where(segs_a[k])} is only on {floor_a['story_label']}: the mesh keeps its line" for k in extra]
+    rest = [k for k in range(len(segs_a)) if k not in extra]
+    leftovers("walls and beams", [segs_a[k] for k in rest], segs_b, {n: segs[k] for n, k in enumerate(rest) if k in segs}, seg_where)
 
     def ring_where(r):
         xs, ys = [v[0] for v in r[1]], [v[1] for v in r[1]]
@@ -157,17 +164,18 @@ def _match(floor_a, floor_b):
 
     shift = max([c for _, c in cols.values()] + [c for _, c in segs.values()] + [c for _, c in rings.values()] + [0.0])
     return {"cols_a": cols_a, "cols_b": cols_b, "cols": cols, "segs_a": segs_a, "segs_b": segs_b, "segs": segs,
-            "rings_a": rings_a, "rings_b": rings_b, "rings": rings, "differences": diffs, "max_shift_in": shift}
+            "rings_a": rings_a, "rings_b": rings_b, "rings": rings, "differences": diffs, "notes": notes, "max_shift_in": shift}
 
 
 def layout_compare(floor_a, floor_b):
     """
     Is the layout of floor B the same as floor A, within 0.5 in everywhere?
     Columns (DriftRecorder ignored), walls / beams, the slab outline and the openings must match one to one, in any order.
-    OUT: {"same": bool, "differences": [readable text], "max_shift_in": the largest gap between matched items}
+    One exception: a beam that only floor A has is listed in "notes" and does not make the layouts different.
+    OUT: {"same": bool, "differences": [readable text], "notes": [readable text], "max_shift_in": the largest gap between matched items}
     """
     m = _match(floor_a, floor_b)
-    return {"same": not m["differences"], "differences": m["differences"], "max_shift_in": round(m["max_shift_in"], 4)}
+    return {"same": not m["differences"], "differences": m["differences"], "notes": m["notes"], "max_shift_in": round(m["max_shift_in"], 4)}
 
 
 # ------------------------------------------------------------------ the node move
@@ -297,7 +305,7 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
     p = params or Params()
     layout_info = {"source_story": floor_a.get("story_label"), "layout": None}
     m = _match(floor_a, floor_b)
-    layout = {"same": not m["differences"], "differences": m["differences"], "max_shift_in": round(m["max_shift_in"], 4)}
+    layout = {"same": not m["differences"], "differences": m["differences"], "notes": m["notes"], "max_shift_in": round(m["max_shift_in"], 4)}
     layout_info["layout"] = layout
     if not layout["same"]:
         return _rejected(f"the layout of {floor_b['story_label']} differs from {floor_a['story_label']}, so its mesh cannot be copied: "

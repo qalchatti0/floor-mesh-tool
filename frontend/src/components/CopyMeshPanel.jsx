@@ -75,6 +75,7 @@ export default function CopyMeshPanel({ floorId, onCopied, disabled }) {
           {check && (
             <>
               <p className={check.same ? 'pass' : 'error-inline'}>{layoutText(check)}</p>
+              {(check.notes || []).map((n, k) => <p key={k} className="muted small">{n}</p>)}
               {!check.same && (
                 <ul className="issues warned">
                   {check.differences.slice(0, 8).map((d, k) => <li key={k}>{d}</li>)}
