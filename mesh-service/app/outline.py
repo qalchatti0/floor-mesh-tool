@@ -348,7 +348,8 @@ def slide(xy, quads, original, cols, outline, judge, cur, better):
 # ---------------------------------------------------------------- square up
 def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, reach=100.0):
     """Straighten the mesh: a free inner node moves level with one neighbour and / or plumb with another, a node on ONE wall or slab edge slides along
-    it (never a column, a wall end or a slab corner), when the elements around it then hold more near-rectangles (M15) or straight edges (M14), never fewer of either. A round is judged as a
+    it (never a column, a wall end or a slab corner), when the elements around it then hold more near-rectangles (M15) or straight edges (M14), never fewer of either, and no element
+    gets narrower than the narrowest one was (the widen pass is not undone). A round is judged as a
     whole, and node by node only when the judge refuses it. Returns (xy, judgement, nodes moved)."""
     m = _Mesh(xy, quads, p)
     nbs = collections.defaultdict(set)
@@ -363,6 +364,8 @@ def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, rea
         elif rank == 1 and not any(math.dist(m.xy[u], c) <= 1.0 for c in corners):
             free[u] = tan
     moved = 0
+    from .post import strip_widths
+    wide = min(strip_widths(m.xy, m.quads), default=0.0) - 0.01
 
     def good(u, at):
         """(near-rectangles, straight edges, -worst corner sum) around u, or None when an element leaves its limits."""
@@ -371,6 +374,8 @@ def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, rea
         for i in m.around[u]:
             s = _shape(m.pts(m.quads[i], mv), m.limit(m.quads[i]))
             if not _shape_ok(s, _shape(m.pts(m.quads[i]), m.limit(m.quads[i]))):
+                return None
+            if strip_widths(dict(enumerate(m.pts(m.quads[i], mv))), [range(4)])[0] < wide:
                 return None
             rect += s[1] <= sm.RECT_TOL
             worst += s[1]
@@ -511,6 +516,81 @@ def follow(xy, quads, original, cols, segs, outline, p, judge, cur, no_worse, ri
                     break
         return n
 
+    def round_corner(b, a, c, k):
+        """A notch at a rounded slab corner: the fourth corner would be too flat (over 150 deg) where the two edge nodes stand, so they slide apart
+        along the slab edge first."""
+        out = []
+        if fixed(a) or fixed(c):
+            return out
+        for r in outline.rings:
+            if max(r.distance(Point(m.xy[a])), r.distance(Point(m.xy[c]))) > 1.0:
+                continue
+            L, ta, tc = r.length, r.project(Point(m.xy[a])), r.project(Point(m.xy[c]))
+            s, gap = (1.0, (tc - ta) % L) if (tc - ta) % L <= L / 2 else (-1.0, (ta - tc) % L)          # from a to c the short way round
+            for da, dc in [(x, y) for x in (0.0, 40.0, 80.0, 120.0, 160.0) for y in (0.0, 40.0, 80.0, 120.0, 160.0) if x or y]:
+                at = lambda t: r.interpolate(t % L).coords[0]
+                mv = {a: at(ta - s * da), c: at(tc + s * dc)}
+                els = sorted(set(m.around[a]) | set(m.around[c]))
+                old = [_shape(m.pts(m.quads[i]), m.limit(m.quads[i])) for i in els]
+                if not all(_shape_ok(_shape(m.pts(m.quads[i], mv), m.limit(m.quads[i])), w) for i, w in zip(els, old)):
+                    continue
+                for f in (0.4, 0.5, 0.6):
+                    dq = at(ta - s * da + s * f * (gap + da + dc))
+                    ids, pts = [a, b, c], [mv[a], m.xy[b], mv[c], dq]
+                    if Polygon(pts).exterior.is_ccw is False:
+                        ids, pts = [c, b, a], [mv[c], m.xy[b], mv[a], dq]
+                    key = ("round", b, round(da), round(dc), f)
+                    if key in refused or not _shape_ok(_shape(pts, p.edge_max_side)):
+                        continue
+                    polys = [m.poly(m.quads[i], mv) for i in els]
+                    gain = sum(outline.misfit(m.polys[i]) for i in els) - sum(outline.misfit(g) for g in polys) - outline.misfit(Polygon(pts))
+                    if gain <= MIN_GAIN or outline.in_hole(Polygon(pts)) > 0.5 or any(m.overlaps(g, set(els)) for g in polys + [Polygon(pts)]):
+                        continue
+                    if rim is not None and rim.contains(Polygon(pts).centroid):
+                        continue
+                    out.append((-round(gain, 1), b, k + len(out), ids, None, dq, key, mv))
+        return sorted(out, key=lambda t: t[:3])[:4]
+
+    def trim_corners():
+        """A mesh corner that stands outside a rounded slab corner comes back onto the curve; the two edge nodes beside it may slide along the edge
+        to make room (a corner over 150 deg is never made)."""
+        n = 0
+        for b in sorted(m.nb):
+            if b not in m.nb or len(m.nb[b]) != 2 or len(m.around[b]) != 1 or fixed(b) or outline.dist(m.xy[b]) < 5.0:
+                continue
+            a, c = sorted(m.nb[b])
+            best = []
+            for r in outline.rings:
+                if max(r.distance(Point(m.xy[a])), r.distance(Point(m.xy[c]))) > 1.0:
+                    continue
+                L, ta, tc = r.length, r.project(Point(m.xy[a])), r.project(Point(m.xy[c]))
+                s, gap = (1.0, (tc - ta) % L) if (tc - ta) % L <= L / 2 else (-1.0, (ta - tc) % L)
+                go = (0.0, 40.0, 80.0, 120.0, 160.0)
+                for da in (0.0,) if fixed(a) else go:
+                    for dc in (0.0,) if fixed(c) else go:
+                        for f in (0.35, 0.5, 0.65):
+                            at = lambda t: r.interpolate(t % L).coords[0]
+                            mv = {b: at(ta - s * da + s * f * (gap + da + dc))}
+                            if da:
+                                mv[a] = at(ta - s * da)
+                            if dc:
+                                mv[c] = at(tc + s * dc)
+                            key = ("trim", b, round(mv[b][0], 1), round(mv[b][1], 1), round(da), round(dc))
+                            els = sorted({i for u in mv for i in m.around[u]})
+                            if key in refused or not all(_shape_ok(_shape(m.pts(m.quads[i], mv), m.limit(m.quads[i])),
+                                                                   _shape(m.pts(m.quads[i]), m.limit(m.quads[i]))) for i in els):
+                                continue
+                            polys = [m.poly(m.quads[i], mv) for i in els]
+                            gain = sum(outline.misfit(m.polys[i]) for i in els) - sum(outline.misfit(g) for g in polys)
+                            if gain > MIN_GAIN and sum(map(outline.in_hole, polys)) <= sum(outline.in_hole(m.polys[i]) for i in els) + 0.5 \
+                                    and not any(m.overlaps(g, set(els)) for g in polys):
+                                best.append((-round(gain, 1), len(best), mv, key))
+            for _, _, mv, key in sorted(best, key=lambda t: t[:2])[:4]:
+                if accept({**m.xy, **mv}, m.quads, key):
+                    n += 1
+                    break
+        return n
+
     def fill_notches():
         n = 0
         again = True
@@ -543,8 +623,9 @@ def follow(xy, quads, original, cols, segs, outline, p, judge, cur, no_worse, ri
                     if outline.in_hole(pg) > 0.5 or any(m.slit(u, dq, {b, d}) for u in (a, c)):
                         continue
                     cands.append((-round(gain, 1), b, len(cands), ids, d, dq, key))
-            for _, _, _, ids, d, dq, key in sorted(cands, key=lambda t: t[:3])[:12]:
-                new_xy = dict(m.xy)
+                cands += round_corner(b, a, c, len(cands))
+            for _, _, _, ids, d, dq, key, *slid in sorted(cands, key=lambda t: t[:3])[:12]:
+                new_xy = {**m.xy, **(slid[0] if slid else {})}
                 if d is None:
                     d = max(new_xy) + 1
                     new_xy[d] = dq
@@ -607,7 +688,7 @@ def follow(xy, quads, original, cols, segs, outline, p, judge, cur, no_worse, ri
     for _ in range(ROUNDS):
         if not broken():
             break
-        a, b = move_nodes(), drop_elements()
+        a, b = move_nodes() + trim_corners(), drop_elements()
         before = (m.xy, m.quads, cur)
         c = fill_notches() + fill_strips()
         if c:

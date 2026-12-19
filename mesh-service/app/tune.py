@@ -53,6 +53,8 @@ KINK_COST = 2       # elements one line kink over 30 deg is worth in the score (
 BROKEN_COST = 6     # elements one broken thing is worth between two finalists that BOTH break a rule
 KINK_HARD_COST = 6  # ... and one over 45 deg (on top of KINK_COST)
 OUTLINE_COST = 2    # ... and one piece of gap or overhang at the slab edge (_broken_cost)
+SPLIT_COST = 3      # elements one column bay split in two is worth between two finished meshes (owner 12-18: one element per bay, then straight lines,
+SKEW_COST = 3       # then near-rectangles, then the fewest elements) ... and one element with a corner more than 30 deg off square
 RECT_TARGET = 0.70  # M15: share of near-rectangular elements asked of a mesh that breaks a rule
 
 
@@ -166,10 +168,32 @@ def _broken_cost(m: dict, params: Params) -> float:
 
 
 def finalist_rank(m: dict, params: Params) -> tuple:
-    """The order of finished meshes: no core rule broken, no element over an opening, every rule passed, then fewest elements plus what is wrong."""
+    """The order of finished meshes: no core rule broken, no element over an opening, every rule passed, then fewest elements plus the price of split bays, bends, skewed
+    elements and what is wrong."""
     core, broken = core_broken_count(m, params), broken_count(m, params)
-    score = m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)
+    prof = broken_profile(m, params)
+    if "area" in prof and {"outline_gap", "outline_over"} & set(prof):
+        core -= 1          # the area rule is gap minus overhang, so a mesh that overhangs more can pass it: here both are counted on their own (still broken, still priced)
+    score = m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + SKEW_COST * m.get("skewed_elements", 0)
     return core, m.get("elements_over_openings", 0), broken > 0, score + (_broken_cost(m, params) if broken else 0)
+
+
+NEAR_TIE = 0.01         # finished meshes that break a rule and score within this share of the best are equal: the price of what is broken is an estimate
+
+
+def best_first(ms: list, params: Params) -> list:
+    """The order of these finished meshes (positions in ms), best first: by finalist_rank, but when the best one breaks a rule, the ones that score within
+    NEAR_TIE of it are put in order of broken rules away from the slab edge, then elements. One node a few inches off no longer swaps two meshes."""
+    ranks = [finalist_rank(m, params) for m in ms]
+    order = sorted(range(len(ms)), key=lambda i: (ranks[i], i))
+    if not order or not ranks[order[0]][2]:
+        return order
+    top = ranks[order[0]]
+    near = [i for i in order if ranks[i][:3] == top[:3] and ranks[i][3] <= top[3] * (1.0 + NEAR_TIE)]
+
+    def inside(i):
+        return sum(n for k, n in broken_profile(ms[i], params).items() if k not in ("outline_gap", "outline_over"))
+    return sorted(near, key=lambda i: (inside(i), ms[i]["element_count"], ranks[i], i)) + [i for i in order if i not in near]
 
 
 def broken_kinds(m: dict, params: Params | None = None, shape: bool = False) -> frozenset:
@@ -315,21 +339,17 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                 m = r["metrics"]
                 finals.append(((core_broken_count(m, base), broken_count(m, base), m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)), len(finals), q, r))
 
-    def rank(t):
-        """First no core rule broken and no element over an opening. A mesh that passes every rule always comes first, the one with the fewest elements. When none passes, one broken thing is worth
-        BROKEN_COST elements: 597 elements with 26 broken things is not better than 379 with 27 (floor l02, dev 4)."""
-        (core, broken, score), i = t[0], t[1]
-        return core, t[3]["metrics"].get("elements_over_openings", 0), broken > 0, score + (_broken_cost(t[3]["metrics"], base) if broken else 0), i
     if not finals:
         finals = [((core_broken_count(r["metrics"], base), broken_count(r["metrics"], base), 0), 0, replace(p, line_merge=base.line_merge, post_passes=base.post_passes), r)
                   for _, _, p, r, _ in ranked[:1]]
-    finals.sort(key=rank)
+    finals = [finals[i] for i in best_first([t[3]["metrics"] for t in finals], base)]
     best = finals[0]
     _, _, p, r = best
     r["tuning"] = {"trials": trials, "chosen": {"target_size": p.target_size, "snap_tol": p.snap_tol, "conflict_aware": p.conflict_aware,
                                                  "chains_first": p.chains_first},
                    "finalists": [{"target_size": q.target_size, "snap_tol": q.snap_tol, "conflict_aware": q.conflict_aware,
                                   "chains_first": q.chains_first, "broken": k[1], "core_broken": k[0], "score": k[2],
-                                  "element_count": rr["metrics"]["element_count"]} for k, _, q, rr in finals],
+                                  "element_count": rr["metrics"]["element_count"], "split_bays": rr["metrics"].get("split_bays"),
+                                  "skewed_elements": rr["metrics"].get("skewed_elements")} for k, _, q, rr in finals],
                    "passed_all_rules": broken_count(best[3]["metrics"], base) == 0}
     return r

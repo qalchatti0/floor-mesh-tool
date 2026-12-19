@@ -238,6 +238,74 @@ def _corners(q):
     return out
 
 
+def skewed_elements(xy, quads, tol=30.0):
+    """Elements with a corner more than tol off 90 deg."""
+    n = 0
+    for q in quads:
+        for k in range(len(q)):
+            a, b, c = xy[q[k - 1]], xy[q[k]], xy[q[(k + 1) % len(q)]]
+            v, w = (a[0] - b[0], a[1] - b[1]), (c[0] - b[0], c[1] - b[1])
+            d = math.hypot(*v) * math.hypot(*w)
+            if d < 1e-9 or abs(math.degrees(math.acos(max(-1.0, min(1.0, (v[0] * w[0] + v[1] * w[1]) / d)))) - 90.0) > tol:
+                n += 1
+                break
+    return n
+
+
+BAY_MIN, BAY_MAX, BAY_TILT, BAY_CLEAR, BAY_OFF = 120.0, 565.0, 15.0, 40.0, 60.0
+
+
+def split_bays(xy, quads, cols):
+    """One element per bay (owner rule 12-14). A bay = two neighbouring columns 120 to 565 in apart, in line within 15 deg of x or y, with no column
+    between them. Returns (bays whose two columns are joined by two or more sides instead of one, bays looked at)."""
+    pts = sorted({(round(c["x"], 2), round(c["y"], 2)) for c in cols})
+    cell = collections.defaultdict(list)
+    for u in sorted({u for q in quads for u in q}):
+        cell[int(xy[u][0] // 4), int(xy[u][1] // 4)].append(u)
+
+    def at(p):
+        i, j = int(p[0] // 4), int(p[1] // 4)
+        near = [(math.dist(xy[u], p), u) for a in (-1, 0, 1) for b in (-1, 0, 1) for u in cell.get((i + a, j + b), ()) if math.dist(xy[u], p) <= 2.0]
+        return min(near)[1] if near else None
+    node = {p: at(p) for p in pts}
+    nb = collections.defaultdict(set)
+    for q in quads:
+        for k in range(len(q)):
+            nb[q[k]].add(q[k - 1])
+            nb[q[k - 1]].add(q[k])
+    tan = math.tan(math.radians(BAY_TILT))
+
+    def off(p, a, b, L):                    # distance from the straight line a-b, measured inside its length
+        t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L
+        return abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / L if 0.0 <= t <= L else min(math.dist(p, a), math.dist(p, b))
+    split = total = 0
+    for i, a in enumerate(pts):
+        for b in pts[i + 1:]:
+            if b[0] - a[0] > BAY_MAX:
+                break
+            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+            L = math.hypot(dx, dy)
+            if not BAY_MIN <= L <= BAY_MAX or min(dx, dy) > tan * max(dx, dy) or node[a] is None or node[b] is None:
+                continue
+            if any(c != a and c != b and off(c, a, b, L) < BAY_CLEAR for c in pts if a[0] - BAY_CLEAR <= c[0] <= b[0] + BAY_CLEAR):
+                continue
+            total += 1
+            cur, n, seen = node[a], 0, {node[a]}
+            while cur != node[b] and n < 12:
+                if node[b] in nb[cur]:
+                    cur = node[b]
+                else:
+                    go = [(off(xy[v], a, b, L), v) for v in nb[cur] if v not in seen and math.dist(xy[v], b) < math.dist(xy[cur], b) and off(xy[v], a, b, L) < BAY_OFF]
+                    if not go:
+                        n = 0
+                        break
+                    cur = min(go)[1]
+                    seen.add(cur)
+                n += 1
+            split += n >= 2
+    return split, total
+
+
 def rect_share(xy, quads, tol=RECT_TOL):
     """Share of 4-node elements whose every corner is within 90 +- tol."""
     qs = [q for q in quads if len(q) == 4]

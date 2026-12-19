@@ -9,7 +9,7 @@ client = TestClient(app)
 def test_user_settings_defaults_and_ranges(rect_floor):
     r = client.post("/mesh", json={"floor": rect_floor, "params": {"target_size": 300, "snap_tol": 100}})
     pr = r.json()["params"]
-    assert (pr["mesh_core_slab"], pr["edge_max_side"], pr["min_strip"]) == (True, 560.0, 200.0)
+    assert (pr["mesh_core_slab"], pr["edge_max_side"], pr["min_strip"]) == (True, 565.0, 200.0)
     r = client.post("/mesh", json={"floor": rect_floor, "params": {"target_size": 300, "snap_tol": 100, "mesh_core_slab": False,
                                                                     "edge_max_side": 300, "min_strip": 50}})
     pr = r.json()["params"]

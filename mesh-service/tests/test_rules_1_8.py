@@ -38,7 +38,7 @@ def test_version_and_defaults():
     assert ENGINE_VERSION == "grid-bend-1.8"
     assert (p.fill_size, p.hole_tight, p.straight_last, p.outline_snap) == (550.0, 12.0, True, True)
     assert p.drop_lines == ()
-    assert (p.max_side, p.edge_max_side) == (560.0, 560.0)          # owner 12-17
+    assert (p.max_side, p.edge_max_side) == (565.0, 565.0)          # owner 12-18
 
 
 def test_old_flags_give_a_different_mesh_than_the_defaults():
@@ -172,7 +172,7 @@ def test_hard_checks_flag_the_new_rules():
             "kinks_all_over_45": 0, "elements_aspect_over_15": 0, "longest_side_interior": 400.0, "longest_side_edge": 500.0}
     p = Params()
     assert hard_checks(base, p) == [] and broken_count(base, p) == 0
-    for key, val in (("kinks_all_over_45", 2), ("elements_aspect_over_15", 1), ("longest_side_interior", 561.0), ("longest_side_edge", 561.0)):
+    for key, val in (("kinks_all_over_45", 2), ("elements_aspect_over_15", 1), ("longest_side_interior", 566.0), ("longest_side_edge", 566.0)):
         m = dict(base, **{key: val})
         assert len(hard_checks(m, p)) == 1 and broken_count(m, p) >= 1, key
     assert MAX_ASPECT == 15.0
@@ -265,14 +265,23 @@ def test_edge_max_side_560_gives_fewer_or_equal_elements_than_520(p02_plain):
     assert b["metrics"]["longest_side_edge"] <= 560.0 + 1e-6 and a["metrics"]["longest_side_edge"] <= 520.0 + 1e-6
 
 
-def test_widening_raises_the_narrowest_strip(p02_plain):
-    def narrowest(r):
-        xy = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
-        return min(post.strip_widths(xy, [e["nodes"] for e in r["elements"]]))
+def test_widening_raises_the_narrowest_strip(p02_plain, monkeypatch):
+    """The widen pass itself gives the narrowest strip 10 in or more, and no later pass takes it back. (Comparing the finished mesh with and without
+    widening says nothing since 12-18: joining rows removes the 10 in strip of this floor without it too.)"""
+    seen, widen = [], post._widen
+
+    def spy(xy, quads, *a, **k):
+        out = widen(xy, quads, *a, **k)
+        seen.append((min(post.strip_widths(xy, quads)), min(post.strip_widths(out, quads))))
+        return out
+    monkeypatch.setattr(post, "_widen", spy)
     off = _plain(p02_plain, widen=False)
+    assert not seen and not off["post"]["widened"]
     on = _plain(p02_plain, widen=True)
-    assert narrowest(on) > narrowest(off) + 10
-    assert on["post"]["widened"] and not off["post"]["widened"]
+    before, after = seen[0]
+    assert on["post"]["widened"] and after > before + 10
+    xy = {n["local_uid"]: (n["x"], n["y"]) for n in on["nodes"]}
+    assert min(post.strip_widths(xy, [e["nodes"] for e in on["elements"]])) >= after - 0.5
     wide = _plain(p02_plain, min_strip=300.0)
     assert hard_checks(wide["metrics"], Params(**P02_PARAMS)) == []
 

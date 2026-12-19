@@ -102,7 +102,7 @@ def _candidates(xy, quads, keep, on_wall, limit_in, limit_edge):
     rim = {u for e, els in own.items() if len(els) == 1 for u in e}
     out = []
     for s in sorted(inc):
-        if s in rim:
+        if s in rim and len(inc[s]) != 4:          # a line may start at a corner that points into the slab (four sides meet there), not at a plain edge node
             continue
         for n in sorted(inc[s]):
             line = _walk(s, n, own, inc)
@@ -132,7 +132,7 @@ def _candidates(xy, quads, keep, on_wall, limit_in, limit_edge):
                     new += [[a, m + k, m + k + 1, a2], [m + k, b, b2, m + k + 1]]
                 rungs = [(tl, tr)] + [(a2, b2) for _, _, _, a2, b2 in st]
                 own_s = set(own[_key(s, n)])
-                before = [c for c in inc[s] if c != n and not own_s & set(own[_key(s, c)])] if len(inc[s]) == 4 else []
+                before = [c for c in inc[s] if c != n and not own_s & set(own[_key(s, c)])] if len(inc[s]) == 4 and s not in rim else []
                 best = None
                 right = ((xy[tr][0] + xy[br][0]) / 2, (xy[tr][1] + xy[br][1]) / 2)
                 for fm in (0.5, 0.4, 0.6, 0.3, 0.7):          # where the line crosses the bays above, then where X stands: fewest visible bends, then the best corners

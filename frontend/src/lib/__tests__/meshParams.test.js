@@ -3,7 +3,7 @@ import { DEFAULT_PARAMS, inRange, runParams } from '../meshParams.js'
 
 describe('settings defaults and ranges', () => {
   it('start at the engine defaults', () => {
-    expect(DEFAULT_PARAMS).toMatchObject({ mesh_core_slab: true, edge_max_side: 560, min_strip: 200 })
+    expect(DEFAULT_PARAMS).toMatchObject({ mesh_core_slab: true, edge_max_side: 565, min_strip: 200 })
   })
   it('max side at the slab edge accepts 300 to 1000 only', () => {
     expect([299, 300, 520, 1000, 1001].map((v) => inRange(v, 'edge_max_side'))).toEqual([false, true, true, true, false])

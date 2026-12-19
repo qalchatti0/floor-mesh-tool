@@ -26,7 +26,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
 from . import shape_metrics as sm
-from .tune import broken_count, broken_kinds, broken_profile, profile_no_worse
+from .tune import broken_count, broken_kinds, broken_profile, finalist_rank, profile_no_worse
 
 
 def _over(poly, holes):
@@ -44,6 +44,7 @@ WIDEN_ROUNDS = 1         # the prototype widens once; more rounds only repeat th
 SEG_TOL = 0.5            # a node this close to a wall / outline segment is on it
 END_TOL = 1.0            # ... to its end point: fixed
 COL_TOL = 0.5            # ... to a column: fixed
+MAX_LINE_ROUNDS = 4      # rows joined, then crossings turned, again while it saves elements
 MAX_COLLAPSES = 60       # strip-collapse restarts per floor (each restart re-ranks every chord)
 
 
@@ -56,6 +57,36 @@ def _score(measure, params, xy, quads, target, rim, shape=True):
 def _no_worse(new, cur):
     """No more broken things in total AND none of the hard rules more broken than before (a trade between two rules is refused)."""
     return new["count"] <= cur["count"] and profile_no_worse(new["profile"], cur["profile"])
+
+
+def edge_as_one(no_worse):
+    """The same judge with gap and overhang at the slab edge taken as ONE sum: a strip that hangs over the edge may become a smaller piece left open."""
+    def fold(s):
+        prof = dict(s["profile"])
+        edge = prof.pop("outline_gap", 0) + prof.pop("outline_over", 0)
+        return {**s, "profile": {**prof, **({"outline_gap": edge} if edge else {})}}
+    return lambda new, old: no_worse(fold(new), fold(old))
+
+
+def for_fewer(no_worse):
+    """The judge of the passes that take a line out (owner's order 12-18: one element per bay comes before the fit at the slab edge). Gap and overhang are
+    one sum; where the edge of the mesh does not fit the slab anyway, the sum may grow by less than the elements saved are worth (OUTLINE_COST a piece, as
+    in the final pick). A mesh that passes the edge rule still has to pass it, and every other rule is as strict as before."""
+    from .tune import OUTLINE_COST
+    plain = edge_as_one(no_worse)
+
+    def edge(s):
+        return s["profile"].get("outline_gap", 0) + s["profile"].get("outline_over", 0)
+
+    def judge(new, old):
+        if plain(new, old):
+            return True
+        more, saved = edge(new) - edge(old), old["m"]["element_count"] - new["m"]["element_count"]
+        if edge(old) == 0 or more <= 0 or OUTLINE_COST * more >= saved:
+            return False
+        rest = {k: n for k, n in new["profile"].items() if k != "outline_over"}
+        return plain({**new, "count": new["count"] - more, "profile": {**rest, "outline_gap": edge(old)}}, old)
+    return judge
 
 
 def compact(xy, quads):
@@ -326,6 +357,81 @@ def strip_widths(xy, quads):
     return out
 
 
+def _lines_and_edge(xy, quads, original, p, judge_edge, cur, geo, domain, target, cols, segs, rim, pay):
+    """Passes d, e and the two one-element-per-bay steps. pay = the first of those steps, before the edge passes ran, may already pay for fewer elements
+    with the fit at the slab edge (for_fewer). Returns (xy, quads, original, judgement, info)."""
+    info = {}
+    from .engine import over_openings
+    from .outline import openings
+    drawn = openings(domain)      # the openings as drawn, not as grown
+    start = over_openings(xy, quads, drawn)
+    plain_judge = judge_edge
+
+    def judge_edge(pts, els):
+        st = plain_judge(pts, els)
+        st["in_holes"] = over_openings(pts, els, drawn)
+        return st
+
+    def edge_no_worse(new, old):                  # and the mesh never reaches further into a drawn opening than it did before these passes
+        return _no_worse(new, old) and all(n <= s + 0.5 for n, s in zip(new["in_holes"], start))
+    # one element per bay: a line needed only up to a column turns out of the row there (app/lineturn.py)
+    if p.line_turns:
+        from . import crossturn, lineturn, outline
+        hold = [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))] + list(outline._Outline(target).corners)
+        # two lines that pass through neighbouring columns a little apart are one line first (app/crossturn.py)
+        fewer = for_fewer(edge_no_worse) if pay else edge_as_one(edge_no_worse)
+        n0 = len(quads)
+        xy, quads, cur, info["rows_merged"], became = crossturn.merge_rows(xy, quads, hold, segs, p, judge_edge, judge_edge(xy, quads), fewer, outline._Outline(target))
+        info["rows_merged_saved"] = n0 - len(quads)
+        original = {became.get(u, u) for u in original}
+        xy, quads, cur, info["line_turns"], info["line_turns_saved"], turn_nodes = lineturn.run(xy, quads, hold, segs, p, judge_edge, cur, fewer)
+    # d. nudge and slide, e. follow: the edge of the mesh follows the edge of the slab (app/outline.py)
+    if p.outline_follow:
+        from . import outline
+        ol = outline._Outline(target)
+        at = [(c["x"], c["y"]) for c in cols]
+        cur = judge_edge(xy, quads)
+
+        def better(new, old):
+            return edge_no_worse(new, old) and new["count"] < old["count"]
+        xy, cur, info["nodes_nudged"] = outline.nudge(xy, quads, geo, judge_edge, cur, better)
+        xy, cur, info["edge_nodes_slid"] = outline.slide(xy, quads, original, at, ol, judge_edge, cur, better)
+        xy, quads, cur, info["outline"] = outline.follow(xy, quads, original, at, segs, ol, p, judge_edge, cur, edge_as_one(edge_no_worse), rim)
+        xy, cur, info["squared_up"] = outline.square_up(xy, quads, geo, p, judge_edge, cur, edge_no_worse, ol.corners)
+    # one element per bay, second step: two lines each needed on one side only become one line (app/crossturn.py); last, when the edge has settled.
+    # A line that turned can leave two lines side by side, so the three steps go on until none of them saves anything.
+    if p.line_turns:
+        fewer = for_fewer(edge_no_worse)
+        shape, changed = outline._Outline(target), False
+        info["crossing_turns"] = info["crossing_turns_saved"] = 0
+        cur = judge_edge(xy, quads)
+        for k in range(MAX_LINE_ROUNDS):
+            n0 = len(quads)
+            xy, quads, cur, n, became = crossturn.merge_rows(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape)
+            info["rows_merged"] += n
+            info["rows_merged_saved"] += n0 - len(quads)
+            original = {became.get(u, u) for u in original}
+            turn_nodes = {became.get(u, u) for u in turn_nodes} & {u for q in quads for u in q}
+            if k and not n:
+                break
+            xy, quads, cur, n, saved, at_x = crossturn.run(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape)
+            info["crossing_turns"] += n
+            info["crossing_turns_saved"] += saved
+            info["line_turns"] += n
+            info["line_turns_saved"] += saved
+            turn_nodes = (turn_nodes & {u for q in quads for u in q}) | at_x
+            changed = changed or len(quads) < n0
+            if len(quads) == n0 or not n:
+                break
+        if changed and p.outline_follow:
+            xy, cur, again = outline.square_up(xy, quads, geo, p, judge_edge, cur, edge_no_worse, ol.corners)
+            info["squared_up"] += again
+        xy, cur, info["straightened"] = crossturn.straighten(xy, quads, hold, segs, p, judge_edge, cur, edge_no_worse, outline._Outline(target))
+    if p.line_turns:
+        info["line_turn_bends"] = lineturn.bends_at(xy, quads, turn_nodes)
+    return xy, quads, original, cur, info
+
+
 # ---------------------------------------------------------------- the passes
 def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnings):
     """
@@ -388,38 +494,17 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
                 break
             info["widened"] = True
             xy, cur = w, st
-    # one element per bay: a line needed only up to a column turns out of the row there (app/lineturn.py)
-    if p.line_turns:
-        from . import lineturn, outline
-        hold = [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))] + list(outline._Outline(target).corners)
-        xy, quads, cur, info["line_turns"], info["line_turns_saved"], turn_nodes = lineturn.run(xy, quads, hold, segs, p, judge_edge, judge_edge(xy, quads), _no_worse)
-    # d. nudge and slide, e. follow: the edge of the mesh follows the edge of the slab (app/outline.py)
-    if p.outline_follow:
-        from . import outline
-        ol = outline._Outline(target)
-        at = [(c["x"], c["y"]) for c in cols]
-        plain_judge = judge_edge
-        from .engine import over_openings
-        drawn = outline.openings(domain)      # the openings as drawn, not as grown
-        start = over_openings(xy, quads, drawn)
-
-        def judge_edge(pts, els):
-            st = plain_judge(pts, els)
-            st["in_holes"] = over_openings(pts, els, drawn)
-            return st
-
-        def edge_no_worse(new, old):                  # and the mesh never reaches further into a drawn opening than it did before these passes
-            return _no_worse(new, old) and all(n <= s + 0.5 for n, s in zip(new["in_holes"], start))
-        cur = judge_edge(xy, quads)
-
-        def better(new, old):
-            return edge_no_worse(new, old) and new["count"] < old["count"]
-        xy, cur, info["nodes_nudged"] = outline.nudge(xy, quads, geo, judge_edge, cur, better)
-        xy, cur, info["edge_nodes_slid"] = outline.slide(xy, quads, original, at, ol, judge_edge, cur, better)
-        xy, quads, cur, info["outline"] = outline.follow(xy, quads, original, at, segs, ol, p, judge_edge, cur, edge_no_worse, rim)
-        xy, cur, info["squared_up"] = outline.square_up(xy, quads, geo, p, judge_edge, cur, edge_no_worse, ol.corners)
-    if p.line_turns:
-        info["line_turn_bends"] = lineturn.bends_at(xy, quads, turn_nodes)
+    # d, e and the line steps. Paying with the slab edge before the edge passes ran can end coarser or leave a gap they cannot close, so a mesh that breaks the
+    # edge rule is finished both ways and the better one stays (the order of the final pick); one that passes it is done.
+    start, first = (xy, quads, original, cur), None
+    for pay in (False, True):
+        out = _lines_and_edge(*start[:3], p, judge_edge, start[3], geo, domain, target, cols, segs, rim, pay)
+        if first is None or finalist_rank(out[3]["m"], p) < finalist_rank(first[3]["m"], p):
+            first = out
+        if not p.line_turns or not {"outline_gap", "outline_over"} & set(out[3]["profile"]):
+            break
+    xy, quads, original, cur, more = first
+    info.update(more)
     xy, quads, ids = compact(xy, quads)
     original = {ids[n] for n in original if n in ids}
     return xy, quads, original, target, info

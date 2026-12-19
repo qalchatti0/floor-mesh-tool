@@ -184,8 +184,8 @@ class Params:
     outline_corners: bool = True
     # grid-bend-1.8 side limits (in): the longest element side allowed inside the mesh, and for an element that
     # touches the mesh boundary (an edge used by one element). Checked, never enforced by moving anything.
-    max_side: float = 560.0             # owner 12-17 (was 450): the hand meshes span one bay, up to 540 in across the cores
-    edge_max_side: float = 560.0
+    max_side: float = 565.0             # owner 12-18 (560 on 12-17, 450 before): the hand meshes span one bay, up to 540 in across the cores
+    edge_max_side: float = 565.0
     # grid-bend-1.8 (prototype v4). All four ON by default; fill_size=0, hole_tight=0, straight_last=False,
     # outline_snap=False together give the 1.7 mesh.
     # fill_size: the fill step splits only bays wider than this (0 = target_size, the 1.7 rule).
@@ -2354,15 +2354,19 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     seg_report = []
     domain_buf = domain.buffer(OPENING_BUF)
     ends = [(nodes_out[a_ - 1], nodes_out[b_ - 1]) for (a_, b_) in edges]
-    runs_v = [(na, nb) for na, nb in ends if abs(na["x"] - nb["x"]) <= 3 * NODE_TOL]      # only these can lie along a vertical wall
-    runs_h = [(na, nb) for na, nb in ends if abs(na["y"] - nb["y"]) <= 3 * NODE_TOL]
+    runs_v, runs_h = collections.defaultdict(list), collections.defaultdict(list)          # by whole inch across the line: only these can lie along a wall there
+    for na, nb in ends:
+        if abs(na["x"] - nb["x"]) <= 3 * NODE_TOL:
+            runs_v[round(na["x"])].append((na, nb))
+        if abs(na["y"] - nb["y"]) <= 3 * NODE_TOL:
+            runs_h[round(na["y"])].append((na, nb))
     for sg in segs:
         vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
         c = sg["x1"] if vertical else sg["y1"]
         lo, hi = sorted((sg["y1"], sg["y2"]) if vertical else (sg["x1"], sg["x2"]))
         # rule M0: coverage is measured along the ORIGINAL drawn segment, no end tolerance
         spans = []
-        for na, nb in runs_v if vertical else runs_h:
+        for na, nb in [t for i in (-1, 0, 1) for t in (runs_v if vertical else runs_h).get(round(c) + i, ())]:
             if vertical:
                 if abs(na["x"] - c) <= NODE_TOL and abs(nb["x"] - c) <= NODE_TOL:
                     spans.append(tuple(sorted((na["y"], nb["y"]))))
@@ -2445,6 +2449,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     ends_ok, ends_total = _wall_ends(segs, nodes_out, edges, om["mesh"])
     over_open = _elements_over_openings(xy_out, quads_out, domain)
     overlaps = overlapping_pairs(xy_out, quads_out) if pairs else []
+    bays = sm.split_bays(xy_out, quads_out, cols) if pairs else None
     for i, j, a in overlaps:
         u = quads_out[i]
         warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
@@ -2490,6 +2495,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "wall_ends_total": ends_total,
         "wall_ends_ok": ends_ok,
         "elements_over_openings": over_open,
+        **({"split_bays": bays[0], "column_bays": bays[1], "skewed_elements": sm.skewed_elements(xy_out, quads_out)} if pairs else {}),
         "overlapping_elements": len(overlaps) + sum(1 for a in on_next if a > OVERLAP_TOL),
         "neighbour_area": round(sum(a for a in on_next if a > OVERLAP_TOL), 1),
     }
@@ -2536,6 +2542,7 @@ def _wall_ends(segs, nodes_out, edges, mesh):
     ub = mesh.buffer(1.0)
     elines = [LineString([(nodes_out[a - 1]["x"], nodes_out[a - 1]["y"]), (nodes_out[b - 1]["x"], nodes_out[b - 1]["y"])]) for a, b in edges]
     tree = STRtree(elines) if elines else None
+    at = np.array([(n["x"], n["y"]) for n in nodes_out], dtype=float).reshape(-1, 2)
     ok = total = 0
     for sg in segs:
         if sg["kind"] != "WALL" or math.hypot(sg["x2"] - sg["x1"], sg["y2"] - sg["y1"]) < 12 \
@@ -2544,7 +2551,7 @@ def _wall_ends(segs, nodes_out, edges, mesh):
         for ex, ey in ((sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])):
             total += 1
             pt = Point(ex, ey)
-            if not ub.contains(pt) or any(math.hypot(n["x"] - ex, n["y"] - ey) <= 1.0 for n in nodes_out) \
+            if not ub.contains(pt) or bool((np.hypot(at[:, 0] - ex, at[:, 1] - ey) <= 1.0).any()) \
                     or (tree is not None and any(elines[i].distance(pt) <= 1.0 for i in tree.query(pt.buffer(1.5)))):
                 ok += 1
     return ok, total
