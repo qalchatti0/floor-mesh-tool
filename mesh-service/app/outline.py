@@ -121,7 +121,7 @@ class _Outline:
         return min((r.distance(P) for r in self.rings), default=1e9)
 
     def near(self, p, steps=(0.0, 15.0, 30.0, 60.0, 100.0)):
-        """Points of the outline around p, the nearest first, then both ways along it, then the slab corners in reach."""
+        """Points of the outline around p: ring by ring its nearest point, then both ways along it; last the slab corners in reach."""
         P = Point(p)
         out = []
         for r in self.rings:

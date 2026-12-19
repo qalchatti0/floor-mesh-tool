@@ -5,7 +5,7 @@ Input is (xy, quads) straight from engine._grid_to_mesh; the engine measures the
 Rule M0 holds throughout: a column, wall, beam, opening or slab corner never moves and is never dropped. Only free mesh
 nodes move; a node on a wall / beam / slab edge slides only along its own segment. Every pass keeps a change only if
 tune.hard_checks (the one hard-check function) does not get worse: no more broken things, and no kind of broken rule that
-was not already there.
+was not already there. One exception (for_fewer): where the mesh does not fit the slab edge anyway, the passes that take a line out may pay for it there.
 
     a. core slab    Params.mesh_core_slab. A core = a face of the closed wall / beam polygonization smaller than 15 % of the
                     slab area (touching faces are one core). OFF: the slab elements of a core that holds NO wall, beam
@@ -15,6 +15,7 @@ was not already there.
                     mesh boundary may keep sides up to edge_max_side, interior ones max_side.
     c. widen        Params.widen: slide free nodes to widen strips narrower than Params.min_strip.
     line turns      Params.line_turns: one element per bay, a line needed only up to a column stops there (app/lineturn.py).
+                    Before it lines side by side become one, after the edge passes crossing lines become one (app/crossturn.py).
     d. nudge, slide, e. follow   Params.outline_follow: the edge of the mesh follows the edge of the slab (app/outline.py).
 """
 from __future__ import annotations
@@ -26,7 +27,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
 from . import shape_metrics as sm
-from .tune import broken_count, broken_kinds, broken_profile, finalist_rank, profile_no_worse
+from .tune import best_first, broken_count, broken_kinds, broken_profile, profile_no_worse
 
 
 def _over(poly, holes):
@@ -496,13 +497,14 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
             xy, cur = w, st
     # d, e and the line steps. Paying with the slab edge before the edge passes ran can end coarser or leave a gap they cannot close, so a mesh that breaks the
     # edge rule is finished both ways and the better one stays (the order of the final pick); one that passes it is done.
-    start, first = (xy, quads, original, cur), None
+    start, done = (xy, quads, original, cur), []
     for pay in (False, True):
-        out = _lines_and_edge(*start[:3], p, judge_edge, start[3], geo, domain, target, cols, segs, rim, pay)
-        if first is None or finalist_rank(out[3]["m"], p) < finalist_rank(first[3]["m"], p):
-            first = out
-        if not p.line_turns or not {"outline_gap", "outline_over"} & set(out[3]["profile"]):
+        done.append(_lines_and_edge(*start[:3], p, judge_edge, start[3], geo, domain, target, cols, segs, rim, pay))
+        if not p.line_turns or not {"outline_gap", "outline_over"} & set(done[-1][3]["profile"]):
             break
+    first = done[0]
+    if len(done) > 1:          # the full measure: split bays, skewed elements and elements on top of each other count here, the passes leave them out to save time
+        first = done[best_first([measure(d[0], d[1], target, rim, True) for d in done], p)[0]]
     xy, quads, original, cur, more = first
     info.update(more)
     xy, quads, ids = compact(xy, quads)

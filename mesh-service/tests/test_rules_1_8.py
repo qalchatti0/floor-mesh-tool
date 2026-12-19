@@ -296,7 +296,7 @@ def test_post_passes_never_move_a_column_or_a_wall(p02_plain):
 
 def test_r14_off_gives_a_plain_build():
     r = mesh_floor(p02_floor(), Params(**P02_PARAMS, line_merge=False, post_passes=False))
-    assert "line_merge" not in r and "post" not in r and r["metrics"]["element_count"] == 515      # 559 with the 450 in limit (560 in: owner 12-17)
+    assert "line_merge" not in r and "post" not in r and r["metrics"]["element_count"] == 515      # 559 with the 450 in limit (565 in: owner 12-18)
 
 
 @pytest.mark.slow

@@ -1491,8 +1491,7 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     if not p.line_merge:
         return _mesh_once(floor, p)
     r = _merge_lines(floor, p)
-    # A bay is split by its width on the grid; a line bent to a column can leave the real side longer than the limit (column to slab edge 563 in on
-    # P02). Then the floor is built once more with bays split sooner, and that mesh is taken only when it breaks less.
+    # A bay is split by its width on the grid; a line bent to a column can leave the real side longer than the limit (column to slab edge). Then the floor is built once more with bays split sooner, and that mesh is taken only when it breaks less.
     tight = SIDE_RETRY * min(p.max_side, p.edge_max_side)
     if p.post_passes and r["status"] == "SUCCEEDED" and p.fill_size > tight:
         from .tune import broken_count, broken_profile, profile_no_worse
@@ -2781,9 +2780,9 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
     rim = unary_union([c["poly"] for c in cores]) if cores else None     # unmeshed rims inside cores are not an outline gap (owner 12-14)
     if p.post_passes:
 
-        def measure(pxy, pquads, target, rim_cores):
+        def measure(pxy, pquads, target, rim_cores, pairs=False):
             cxy, cq, _ = post.compact(pxy, pquads)
-            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores, pairs=False)["metrics"]
+            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores, pairs=pairs)["metrics"]
 
         n_before = len(quads)
         xy, quads, original, area_domain, post_info = post.run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnings)

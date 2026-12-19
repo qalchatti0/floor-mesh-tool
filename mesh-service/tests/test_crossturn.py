@@ -8,6 +8,7 @@ from app import crossturn, lineturn, post
 from app import outline as ol
 from app import shape_metrics as sm
 from app.engine import Params, mesh_floor
+from app import tune
 from app.tune import best_first, finalist_rank, hard_checks
 from conftest import load
 from test_outline import grid, setup
@@ -79,8 +80,8 @@ def test_a_row_that_starts_at_a_step_of_the_mesh_edge_goes():
     xy, quads, dom = stepped()
     runs = crossturn._part_rows(quads)
     assert any(els == {4, 5} and steps == {3: (10, 13)} for _, els, steps in runs)
-    judge, (new, out, st, rows, _) = merged(xy, quads, dom, [(600.0, 430.0)])
-    assert rows == 1 and len(out) == 6 and at(new, out, 600, 430, 0.01)
+    judge, (new, out, st, rows, _) = merged(xy, quads, dom, [(600.0, 430.0), (0.0, 330.0)])          # the line at y = 330 is needed left of the step only
+    assert rows == 1 and len(out) == 6 and at(new, out, 600, 430, 0.01) and at(new, out, 0, 330, 0.01)
     assert set(st["profile"]) <= {"outline_gap"} and st["count"] < judge(xy, quads)["count"] / 5          # and the open corner at the step is filled
 
 
@@ -137,6 +138,32 @@ def test_a_line_that_starts_at_an_opening_corner_can_turn():
     assert turns >= 1 and saved >= 1 and st["count"] == 0 and at(xy, out, 300, 250, 0.01)
 
 
+def test_a_thin_row_on_the_mesh_edge_goes_and_the_edge_stays_on_the_slab():
+    xy, quads, _ = grid([0, 300, 600, 900], [0, 300, 350])
+    _, (new, out, st, rows, _) = merged(xy, quads, rect(900, 350), [])
+    assert rows >= 1 and len(out) <= 3 and st["count"] == 0 and {y for _, y in new.values()} == {0.0, 350.0}
+
+
+def test_only_a_node_with_three_sides_is_a_line_turn():
+    xy, quads, n = grid([0, 300, 600], [0, 300, 600])
+    xy[n[1, 1]] = (300.0, 450.0)
+    assert sm.kink_passes(xy, quads)[0] and lineturn.bends_at(xy, quads, {n[1, 1]}) == 0
+
+
+def test_the_two_ways_to_finish_are_compared_with_the_full_measure(monkeypatch):
+    """Split bays, skewed elements and overlaps are left out while the passes run, so the choice between the two finished meshes has to measure them."""
+    seen, pick = [], tune.best_first
+
+    def spy(ms, params):
+        seen.append(ms)
+        return pick(ms, params)
+    monkeypatch.setattr(post, "best_first", spy)
+    floor = load("gravity", "l05_t3")
+    floor["plan_columns"] = load("target", "l05_t3")["plan_columns"]
+    mesh_floor(floor, Params(line_merge=False))
+    assert seen and all(len(ms) == 2 and all("split_bays" in m and "skewed_elements" in m for m in ms) for ms in seen)
+
+
 # ---- what the judge may trade
 def state(n, **broken):
     return {"m": {"element_count": n}, "profile": dict(broken), "count": sum(broken.values())}
@@ -161,6 +188,11 @@ def test_a_gap_that_cancels_an_overhang_does_not_win_the_final_pick():
     p = Params()
     assert finalist_rank(a, p) < finalist_rank(b, p)
     assert any("area" in t for t in hard_checks(a, p))          # the check itself is as strict as before
+    gap = {**base, "element_count": 6, "area_error": -0.02174, "outline_gap_pct": 2.118, "outline_over_pct": 0.0, "outline_gap_widest_in": 99.0}
+    both = {**gap, "element_count": 54, "area_error": -0.0079, "outline_over_pct": 1.385}
+    assert finalist_rank(gap, p) < finalist_rank(both, p)         # the gap is measured a little smaller than the area is off (its 0.25 in buffer)
+    d = {**a, "area_error": -0.08}
+    assert finalist_rank(d, p)[0] == 1                            # more area off than gap and overhang explain: a core rule
     c = {**base, "element_count": 10, "area_error": -0.03}
     assert finalist_rank(c, p)[0] == 1                            # area off with no gap or overhang to explain it stays a core rule
 
@@ -178,6 +210,8 @@ def test_a_near_tie_between_meshes_that_break_a_rule_goes_to_the_cleaner_one():
     thin = edge(299, 0.0501, elements_aspect_over_15=1)
     near = edge(int(finalist_rank(thin, p)[3]) - 2, 0.0501)
     assert finalist_rank(near, p)[3] > 0 and best_first([thin, near], p)[0] == 1                 # a rule broken inside the mesh weighs more than elements
+    one, two = edge(300, 0.0501, split_bays=1), edge(299, 0.0501, split_bays=2)
+    assert best_first([two, one], p)[0] == 1                                                     # one element per bay comes before one element less
     far = edge(200, 0.0501)
     assert best_first([a, far], p)[0] == 1                                                       # not a tie: the score decides
     ok, ok2 = {**base, "element_count": 300, "outline_over_pct": 0.0}, {**base, "element_count": 299, "outline_over_pct": 0.0, "kinks_all_over_30": 1}

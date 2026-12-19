@@ -167,14 +167,18 @@ def _broken_cost(m: dict, params: Params) -> float:
     return BROKEN_COST * (sum(prof.values()) - edge) + OUTLINE_COST * edge + KINK_HARD_COST * m.get("kinks_all_over_45", 0) + KINK_COST * skew
 
 
+def _shape_score(m: dict) -> int:
+    return m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + SKEW_COST * m.get("skewed_elements", 0)
+
+
 def finalist_rank(m: dict, params: Params) -> tuple:
     """The order of finished meshes: no core rule broken, no element over an opening, every rule passed, then fewest elements plus the price of split bays, bends, skewed
     elements and what is wrong."""
     core, broken = core_broken_count(m, params), broken_count(m, params)
     prof = broken_profile(m, params)
-    if "area" in prof and {"outline_gap", "outline_over"} & set(prof):
-        core -= 1          # the area rule is gap minus overhang, so a mesh that overhangs more can pass it: here both are counted on their own (still broken, still priced)
-    score = m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + SKEW_COST * m.get("skewed_elements", 0)
+    if "area" in prof and 100.0 * (abs(m["area_error"]) - AREA_TOL) <= m.get("outline_gap_pct", 0.0) + m.get("outline_over_pct", 0.0):
+        core -= 1          # what gap and overhang do not explain is within the area rule: that rule is gap minus overhang, so a mesh that overhangs more can pass it: here both are counted on their own (still broken, still priced)
+    score = _shape_score(m)
     return core, m.get("elements_over_openings", 0), broken > 0, score + (_broken_cost(m, params) if broken else 0)
 
 
@@ -183,7 +187,8 @@ NEAR_TIE = 0.01         # finished meshes that break a rule and score within thi
 
 def best_first(ms: list, params: Params) -> list:
     """The order of these finished meshes (positions in ms), best first: by finalist_rank, but when the best one breaks a rule, the ones that score within
-    NEAR_TIE of it are put in order of broken rules away from the slab edge, then elements. One node a few inches off no longer swaps two meshes."""
+    NEAR_TIE of it are put in order of broken rules away from the slab edge, then elements plus the price of bends, split bays and skewed elements (_shape_score).
+    One node a few inches off no longer swaps two meshes."""
     ranks = [finalist_rank(m, params) for m in ms]
     order = sorted(range(len(ms)), key=lambda i: (ranks[i], i))
     if not order or not ranks[order[0]][2]:
@@ -193,7 +198,7 @@ def best_first(ms: list, params: Params) -> list:
 
     def inside(i):
         return sum(n for k, n in broken_profile(ms[i], params).items() if k not in ("outline_gap", "outline_over"))
-    return sorted(near, key=lambda i: (inside(i), ms[i]["element_count"], ranks[i], i)) + [i for i in order if i not in near]
+    return sorted(near, key=lambda i: (inside(i), _shape_score(ms[i]), ranks[i], i)) + [i for i in order if i not in near]
 
 
 def broken_kinds(m: dict, params: Params | None = None, shape: bool = False) -> frozenset:
@@ -261,8 +266,8 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     line_merge / post settings (R14 thin-bay merge + app/post.py): the top three by the plain score (core rules, broken
     things, ...) and the best candidate of every other target size by the kinds score (core rules, broken KINDS, ...),
     because the cheap score cannot see what R14 saves. The builds are independent and run in worker processes when the
-    machine has cores (_build_many; same answer with 1 worker). The winner is the one with the fewest broken core rules,
-    then broken hard checks, then the fewest elements + KINK_COST x all-node kinks over 30 deg.
+    machine has cores (_build_many; same answer with 1 worker). The winner is the first of best_first: no core rule broken,
+    every rule passed, then the fewest elements plus the price of bends, split bays, skewed elements and what is broken.
     The user's settings (mesh_core_slab, edge_max_side, max_side, min_strip, widen, opening_growth, fill_size ...)
     are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     """

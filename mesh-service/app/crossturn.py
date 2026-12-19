@@ -13,7 +13,7 @@ mesh edge. No node is added. The same with two crossings X1 and X2 on one line t
 
 A turn is tried only when it saves elements. The free nodes around it settle first (corners toward 90 deg, lines straight), then the judge of the final
 passes decides: no rule may get worse, and it must save more than BEND_COST elements per new visible bend (the same price as app/lineturn.py).
-Rule M0: no column, wall end, slab corner or edge node is moved or removed, and no line along a wall. Fixed order: the same mesh gives the same answer.
+Rule M0: no column, wall end or slab corner is moved or removed, and no line along a wall; a free node on the mesh edge slides along the slab edge. Fixed order: the same mesh gives the same answer.
 """
 from __future__ import annotations
 
@@ -349,14 +349,14 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
         for neg, width, sig, els, steps in sorted(cands, key=lambda t: t[:3]):
             to, pts = {}, dict(xy)
             for a, b in sig:
-                if b in point or (b in held and a not in held):
+                if b in point or (a not in point and ((b in held) > (a in held) or ((b in held) == (a in held) and b in rim and a not in rim))):
                     a, b = b, a
                 to[b] = a
-                if (a in held) == (b in held) and a not in point:          # two free nodes, or two on the same wall: half way
+                if (a in held) == (b in held) and a not in point and (a in rim) == (b in rim):          # two alike, free or on the same wall: half way; else the one on the mesh edge stays
                     pts[a] = ((xy[a][0] + xy[b][0]) / 2, (xy[a][1] + xy[b][1]) / 2)
             for _, e in steps.values():                 # the corner the element beside the step takes over stands on the slab edge
                 if outline is not None and e not in held and outline.dist(xy[e]) > 1.0:
-                    pts[e] = next(iter(outline.near(xy[e])), xy[e])
+                    pts[e] = min(outline.near(xy[e]), key=lambda q: (math.dist(q, xy[e]), q), default=xy[e])
             new = []
             for i, q in enumerate(quads):
                 if i not in els:
@@ -419,7 +419,7 @@ def straighten(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None)
             if weight(new) >= weight(bad) - 0.05:
                 continue
             st = judge(pts, quads)
-            if no_worse(st, cur) and _narrowest(pts, quads) >= wide - 0.5:
+            if no_worse(st, cur) and st["m"].get("kinks_all_over_30", 0) <= cur["m"].get("kinks_all_over_30", 0) and _narrowest(pts, quads) >= wide - 0.5:
                 xy, cur, bad, done = pts, st, new, True
                 steps += 1
                 break

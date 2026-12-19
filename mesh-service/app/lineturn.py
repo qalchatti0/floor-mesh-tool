@@ -208,6 +208,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
 
 def bends_at(xy, quads, nodes, over=30.0):
     """How many of the bends over 30 deg stand at these turning nodes. Three edges meet there, so the straightest pair always bends (a corner over
-    150 deg would be needed not to): this bend IS the turn. Owner 12-17: the cap on visible bends leaves these out, and only these."""
+    150 deg would be needed not to): this bend IS the turn. A node that has four sides by now is no turn any more and counts as usual. Owner 12-17: the cap on visible bends leaves these out, and only these."""
     from . import shape_metrics as sm
-    return sum(1 for q in sm.kink_passes(xy, quads)[0] if q["node"] in nodes and abs(q["turn"]) > over)
+    sides = collections.Counter(u for e in _edges(quads) for u in e)
+    return sum(1 for q in sm.kink_passes(xy, quads)[0] if q["node"] in nodes and sides[q["node"]] == 3 and abs(q["turn"]) > over)
