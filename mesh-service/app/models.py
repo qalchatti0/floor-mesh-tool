@@ -83,6 +83,7 @@ class MeshRequest(BaseModel):
     floor: Floor
     params: MeshParams = MeshParams()
     auto_tune: bool = False
+    job_id: Optional[str] = Field(None, max_length=64)     # given = the run can be stopped with POST /cancel/{job_id}
 
 
 class SourceNode(BaseModel):

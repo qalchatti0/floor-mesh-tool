@@ -11,6 +11,9 @@ export default function ProjectPage() {
   const [stories, setStories] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
+  const [colFile, setColFile] = useState(null)
+  const [colBusy, setColBusy] = useState(false)
+  const [colError, setColError] = useState(null)
 
   function load() {
     api.project(projectId).then(setData).catch((e) => setError(e.message))
@@ -29,6 +32,20 @@ export default function ProjectPage() {
       setError(err.details ? `${err.message}: ${[].concat(err.details).join('; ')}` : err.message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function uploadColumns(e) {
+    e.preventDefault()
+    if (!colFile) return
+    setColBusy(true); setColError(null)
+    try {
+      await api.uploadColumns(projectId, colFile)
+      load()
+    } catch (err) {
+      setColError(err.details ? `${err.message}: ${[].concat(err.details).join('; ')}` : err.message)
+    } finally {
+      setColBusy(false)
     }
   }
 
@@ -62,17 +79,32 @@ export default function ProjectPage() {
         {result && <p className="ok-inline">Parsed {result.length} stor{result.length === 1 ? 'y' : 'ies'}.</p>}
       </form>
 
+      <form className="panel" onSubmit={uploadColumns}>
+        <h3>Column list from the P3D model</h3>
+        <p className="muted">
+          The P3D model export (.accdb). Only its columns are used: each level then meshes with the P3D columns, and the plan
+          shows every Gravity column that is left out. Slabs, walls and beams stay those of the export above.
+        </p>
+        <input type="file" accept=".accdb,.mdb" aria-label="P3D model export" onChange={(e) => setColFile(e.target.files[0] || null)} />
+        <button type="submit" disabled={!colFile || colBusy}>{colBusy ? 'Reading the file…' : 'Load column list'}</button>
+        {colError && <p className="error-inline">{colError}</p>}
+        {data.column_list
+          ? <p className="ok-inline wrap">In use: {data.column_list.source_filename}, {Object.keys(data.column_list.counts).length} levels with columns.</p>
+          : <p className="muted small">None loaded: every level meshes with its Gravity columns.</p>}
+      </form>
+
       <div className="panel">
         <h3>Floors</h3>
         {data.floors.length === 0 ? <p className="muted">No floors yet.</p> : (
           <table className="list">
-            <thead><tr><th>Story</th><th>Slabs</th><th>Columns</th><th>Walls/beams</th><th>Rejected</th><th>Runs</th><th>Source</th><th /></tr></thead>
+            <thead><tr><th>Story</th><th>Slabs</th><th>Columns</th><th>P3D columns</th><th>Walls/beams</th><th>Rejected</th><th>Runs</th><th>Source</th><th /></tr></thead>
             <tbody>
               {data.floors.map((f) => (
                 <tr key={f.id}>
                   <td><Link to={`/floors/${f.id}`}>{f.story_label}</Link></td>
                   <td>{f.shell_count}</td>
                   <td>{f.column_count}</td>
+                  <td>{data.column_list?.counts[f.story_label] ?? '-'}</td>
                   <td>{f.segment_count}</td>
                   <td className={f.rejection_count ? 'warn' : ''}>{f.rejection_count}</td>
                   <td>{f.run_count}</td>

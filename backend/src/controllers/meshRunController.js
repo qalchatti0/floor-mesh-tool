@@ -1,5 +1,8 @@
 import { assertFloorOwner, getFloorJson, getFloorProjectId } from '../models/floorModel.js'
 import * as Runs from '../models/meshRunModel.js'
+import * as Lists from '../models/columnListModel.js'
+import { compareColumns, withColumns } from '../services/columnList.js'
+import { makeMeshJobs } from '../services/meshJobs.js'
 import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
 import { complete, buildExplainPrompt } from '../ai/provider.js'
@@ -60,23 +63,89 @@ async function mapFloors(db, userId, targetId, sourceFloorId) {
   return Promise.all([getFloorJson(db, targetId), getFloorJson(db, sourceFloorId)])
 }
 
+// The columns a new run meshes with: the floor's own, or those of the project's P3D export.
+async function chooseColumns(db, floor, source) {
+  if (source !== 'P3D') return { floor, columns: { source: 'GRAVITY', count: floor.plan_columns.length } }
+  const list = await Lists.currentEntry(db, floor.project_id, floor.story_label)
+  if (!list) throw new ExpressError('no P3D model export is loaded in this project', 400)
+  if (!list.entry) throw new ExpressError(`the P3D export ${list.source_filename} has no columns on ${floor.story_label}`, 400)
+  return { floor: withColumns(floor, list.entry),
+    columns: { source: 'P3D', list_id: list.id, source_filename: list.source_filename, count: list.entry.columns.length } }
+}
+
+// The floor with the columns a stored run was made with.
+async function floorOfRun(db, floorId, run) {
+  const floor = await getFloorJson(db, floorId)
+  const c = run.params?.columns
+  if (c?.source !== 'P3D') return floor
+  const entry = await Lists.entryOfList(db, floor.project_id, c.list_id, floor.story_label)
+  if (!entry) throw new ExpressError('the P3D column list of this run is gone', 409)
+  return withColumns(floor, entry)
+}
+
 export function makeMeshRunController(db, meshClient) {
+  const jobs = makeMeshJobs(meshClient)
+
+  // a stored run, plus the P3D columns it was made with and what they leave out (the plan draws both)
+  async function fullRun(runId) {
+    const run = await Runs.getRun(db, runId)
+    if (run.params?.columns?.source === 'P3D') {
+      run.plan_columns = (await floorOfRun(db, run.floor_id, run)).plan_columns
+      run.column_compare = compareColumns((await getFloorJson(db, run.floor_id)).plan_columns, run.plan_columns)
+    }
+    return run
+  }
+
+  // everything about a requested run that can be refused, checked before any work starts
+  async function prepare(req) {
+    const floorId = Number(req.params.floorId)
+    await assertFloorOwner(db, req.user.id, floorId)
+    const params = cleanParams(req.body)
+    const source = req.body?.column_source ?? 'GRAVITY'
+    if (!['GRAVITY', 'P3D'].includes(source)) throw new ExpressError('column_source must be GRAVITY or P3D', 400)
+    const parentId = req.body?.parent_run_id ? Number(req.body.parent_run_id) : null
+    if (parentId) {
+      const parent = await Runs.assertRunOwner(db, req.user.id, parentId)
+      if (parent.floorId !== floorId) throw new ExpressError('parent run belongs to another floor', 400)
+    }
+    const { floor, columns } = await chooseColumns(db, await getFloorJson(db, floorId), source)
+    return { floorId, floor, columns, params, parentId, autoTune: !!req.body?.auto_tune }
+  }
+
+  // mesh and store; job = null for the plain request. Returns the run id, or null when the job was cancelled.
+  async function meshAndStore(p, job = null) {
+    const t0 = Date.now()
+    const result = await meshClient.mesh(p.floor, p.params, p.autoTune, job ? job.id : null)
+    if (job) {
+      if (job.state !== 'RUNNING') return null         // cancelled: nothing is stored
+      job.storing = true
+    }
+    // the run records its columns and its time inside its params (no schema change)
+    result.params = { ...(result.params || p.params), columns: p.columns, run_seconds: Math.round((Date.now() - t0) / 100) / 10 }
+    return withTransaction(db, (client) =>
+      Runs.insertRun(client, p.floorId, { params: p.params, auto_tune: p.autoTune, parent_run_id: p.parentId }, result))
+  }
+
   return {
+    async startJob(req, res) {
+      const p = await prepare(req)
+      const lastSeconds = await Runs.lastRunSeconds(db, p.floorId, p.autoTune)
+      const job = jobs.start({ userId: req.user.id, floorId: p.floorId, story: p.floor.story_label, autoTune: p.autoTune, lastSeconds },
+        (j) => meshAndStore(p, j))
+      res.status(202).json({ job })
+    },
+    async activeJob(req, res) {
+      res.json({ job: jobs.activeOf(req.user.id) })
+    },
+    async showJob(req, res) {
+      res.json({ job: jobs.get(req.user.id, req.params.jobId) })
+    },
+    async cancelJob(req, res) {
+      res.json({ job: await jobs.cancel(req.user.id, req.params.jobId) })
+    },
     async create(req, res) {
-      const floorId = Number(req.params.floorId)
-      await assertFloorOwner(db, req.user.id, floorId)
-      const params = cleanParams(req.body)
-      const parentId = req.body?.parent_run_id ? Number(req.body.parent_run_id) : null
-      if (parentId) {
-        const parent = await Runs.assertRunOwner(db, req.user.id, parentId)
-        if (parent.floorId !== floorId) throw new ExpressError('parent run belongs to another floor', 400)
-      }
-      const floor = await getFloorJson(db, floorId)
-      const result = await meshClient.mesh(floor, params, !!req.body?.auto_tune)
-      const runId = await withTransaction(db, (client) =>
-        Runs.insertRun(client, floorId, { params, auto_tune: !!req.body?.auto_tune, parent_run_id: parentId }, result))
-      const run = await Runs.getRun(db, runId)
-      res.status(201).json({ run })
+      const runId = await meshAndStore(await prepare(req))
+      res.status(201).json({ run: await fullRun(runId) })
     },
     // Copy the mesh of a run on another level of this project onto this floor (same layout only).
     async mapFrom(req, res) {
@@ -85,8 +154,10 @@ export function makeMeshRunController(db, meshClient) {
       const sourceId = req.body?.source_run_id
       if (!/^\d+$/.test(String(sourceId ?? ''))) throw new ExpressError('source_run_id must be a mesh run id', 400)
       const src = await Runs.assertRunOwner(db, req.user.id, sourceId)     // someone else's run: 404
-      const [floorB, floorA] = await mapFloors(db, req.user.id, floorId, src.floorId)
+      const [ownB] = await mapFloors(db, req.user.id, floorId, src.floorId)
       const source = await Runs.getRun(db, src.runId)
+      const floorA = await floorOfRun(db, src.floorId, source)
+      const { floor: floorB, columns } = await chooseColumns(db, ownB, source.params?.columns?.source)     // the same kind of column list as the source run
       if (source.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be copied', 400)
       const result = await meshClient.map(floorA, { nodes: source.nodes, elements: source.elements }, floorB, source.params || {})
       if (result.status === 'FAILED') throw new ExpressError(result.rejection_reason, 502)
@@ -94,15 +165,25 @@ export function makeMeshRunController(db, meshClient) {
         return res.status(409).json({ error: result.rejection_reason, mapping: result.mapping || null })
       }
       // the new run records where it came from inside its params (no schema change)
-      result.params = { ...result.params, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
+      result.params = { ...result.params, columns, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
       const runId = await withTransaction(db, (client) => Runs.insertRun(client, floorId, { params: result.params, auto_tune: false, parent_run_id: null }, result))
-      res.status(201).json({ run: await Runs.getRun(db, runId) })
+      res.status(201).json({ run: await fullRun(runId) })
     },
     // Read-only: can the mesh of another level be copied here? Which of its items differ?
     async layoutCheck(req, res) {
       const sourceFloorId = req.query.source_floor_id
       if (!/^\d+$/.test(String(sourceFloorId ?? ''))) throw new ExpressError('query source_floor_id must be a floor id', 400)
-      const [floorB, floorA] = await mapFloors(db, req.user.id, Number(req.params.floorId), sourceFloorId)
+      let [floorB, floorA] = await mapFloors(db, req.user.id, Number(req.params.floorId), sourceFloorId)
+      // with a run id: compare the columns that run used, as the copy will
+      const sourceRunId = req.query.source_run_id
+      if (sourceRunId !== undefined) {
+        if (!/^\d+$/.test(String(sourceRunId))) throw new ExpressError('query source_run_id must be a mesh run id', 400)
+        const src = await Runs.assertRunOwner(db, req.user.id, sourceRunId)
+        if (src.floorId !== Number(sourceFloorId)) throw new ExpressError('that run belongs to another level', 400)
+        const run = await Runs.getRun(db, src.runId)
+        floorA = await floorOfRun(db, src.floorId, run)
+        floorB = (await chooseColumns(db, floorB, run.params?.columns?.source)).floor
+      }
       const out = await meshClient.layout(floorA, floorB)
       if (out.status === 'FAILED') throw new ExpressError(out.rejection_reason, 502)
       res.json({ source_floor_id: Number(sourceFloorId), source_story: floorA.story_label, ...out })
@@ -119,7 +200,7 @@ export function makeMeshRunController(db, meshClient) {
     },
     async show(req, res) {
       await Runs.assertRunOwner(db, req.user.id, req.params.runId)
-      res.json({ run: await Runs.getRun(db, req.params.runId) })
+      res.json({ run: await fullRun(req.params.runId) })
     },
     async destroy(req, res) {
       await Runs.assertRunOwner(db, req.user.id, req.params.runId)
@@ -145,7 +226,7 @@ export function makeMeshRunController(db, meshClient) {
       const { runId, floorId } = await Runs.assertRunOwner(db, req.user.id, req.params.runId)
       const run = await Runs.getRun(db, runId)
       if (run.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be exported', 400)
-      const floor = await getFloorJson(db, floorId)
+      const floor = await floorOfRun(db, floorId, run)
       const buf = await buildWorkbook(floor, run)
       const safe = floor.story_label.replace(/[^A-Za-z0-9]+/g, '_')
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -155,7 +236,7 @@ export function makeMeshRunController(db, meshClient) {
     async explain(req, res) {
       const { runId, floorId } = await Runs.assertRunOwner(db, req.user.id, req.params.runId)
       const run = await Runs.getRun(db, runId)
-      const floor = await getFloorJson(db, floorId)
+      const floor = await floorOfRun(db, floorId, run)
       const { system, prompt } = buildExplainPrompt(floor, run)
       const out = await complete({ system, prompt, maxTokens: 400 })
       if (out.text) await Runs.saveExplanation(db, runId, out.text, out.provider)

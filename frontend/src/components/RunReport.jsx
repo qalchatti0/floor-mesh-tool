@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 import { useState } from 'react'
 import { api } from '../lib/api.js'
+import { clock } from '../lib/columns.js'
 import { mappingText } from '../lib/copyMesh.js'
 
 function Check({ ok, children }) {
@@ -46,7 +47,13 @@ export default function RunReport({ run }) {
         <Check ok={Math.abs(m.area_error) <= 0.03}>mesh area vs slab: {(m.area_error * 100).toFixed(2)}%</Check>
         <Check ok={m.min_angle_deg >= 12}>sharpest corner: {Math.round(m.min_angle_deg)}°</Check>
       </ul>
+      {m.broken_rules && (m.broken_rules.length === 0
+        ? <p className="ok-inline"><b>Every mesh rule passes.</b></p>
+        : <><h4 className="bad">Rules broken ({m.broken_rules.length})</h4><ul className="issues rejected">{m.broken_rules.map((t) => <li key={t}>{t}</li>)}</ul></>)}
       <dl className="kv">
+        {m.column_bays > 0 && <><dt>Bays</dt><dd>{m.split_bays} of {m.column_bays} column bays are split</dd></>}
+        {run.params.columns && <><dt>Columns</dt><dd className="wrap">{run.params.columns.source === 'P3D' ? `P3D model: ${run.params.columns.source_filename}` : 'Gravity model'}</dd></>}
+        {run.params.run_seconds && <><dt>Time</dt><dd>{clock(run.params.run_seconds)}</dd></>}
         <dt>Settings</dt><dd>h {run.params.target_size} in · s {run.params.snap_tol} in · wall {run.params.wall_snap_tol} in</dd>
         <dt>Engine</dt><dd>{run.engine_version}{run.auto_tuned ? ' · auto-tuned' : ''}</dd>
         {run.tuning && <><dt>Search</dt><dd>{run.tuning.trials.length} settings tried, {run.tuning.passed_all_rules ? 'best one passes every rule' : 'none passed every rule - least-bad shown'}</dd></>}

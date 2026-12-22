@@ -36,7 +36,7 @@ export default function CopyMeshPanel({ floorId, onCopied, disabled }) {
     if (!id) return
     setBusy(true)
     try {
-      const c = await api.layoutCheck(floorId, id)
+      const c = await api.layoutCheck(floorId, id, sources.find((s) => String(s.floor_id) === id).run_id)
       if (picked.current === id) setCheck(c)
     } catch (e) {
       setError(e.message)

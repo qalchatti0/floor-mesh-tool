@@ -1,5 +1,6 @@
 import * as Projects from '../models/projectModel.js'
 import { listFloors } from '../models/floorModel.js'
+import { currentListInfo } from '../models/columnListModel.js'
 
 export function makeProjectController(db) {
   return {
@@ -11,7 +12,7 @@ export function makeProjectController(db) {
     },
     async show(req, res) {
       const project = await Projects.getOwnedProject(db, req.user.id, req.params.projectId)
-      res.json({ project, floors: await listFloors(db, project.id) })
+      res.json({ project, floors: await listFloors(db, project.id), column_list: await currentListInfo(db, project.id) })
     },
     async update(req, res) {
       res.json({ project: await Projects.updateProject(db, req.user.id, req.params.projectId, req.body || {}) })

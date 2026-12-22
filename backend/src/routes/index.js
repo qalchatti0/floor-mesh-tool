@@ -12,11 +12,15 @@
 //   GET    /api/projects                 POST /api/projects
 //   GET    /api/projects/:projectId      PATCH / DELETE same URL
 //   POST   /api/projects/:projectId/uploads     multipart "file" = the .accdb
+//   POST   /api/projects/:projectId/column-list multipart "file" = the P3D model .accdb, only its columns are kept
 //   GET    /api/floors/:floorId          DELETE same URL
 //   GET    /api/floors/:floorId/mesh-runs?page=0
-//   POST   /api/floors/:floorId/mesh-runs       {params, auto_tune, parent_run_id}
+//   POST   /api/floors/:floorId/mesh-runs       {params, auto_tune, parent_run_id, column_source: GRAVITY | P3D}
+//   POST   /api/floors/:floorId/mesh-jobs       same body, answers at once; the run works in the background
+//   GET    /api/mesh-jobs/active         the user's run that is working now, or null
+//   GET    /api/mesh-jobs/:jobId         DELETE same URL = cancel
 //   POST   /api/floors/:floorId/runs/map       {source_run_id}  copy a mesh from another level (same layout only)
-//   GET    /api/floors/:floorId/layout-check?source_floor_id=    read-only: same layout?
+//   GET    /api/floors/:floorId/layout-check?source_floor_id=&source_run_id=    read-only: same layout?
 //   GET    /api/floors/:floorId/map-sources     levels with a successful run to copy from
 //   GET    /api/mesh-runs/compare?a=&b=
 //   GET    /api/mesh-runs/:runId         DELETE same URL
@@ -76,10 +80,16 @@ export function buildRouter({ db, meshClient }) {
   r.delete('/projects/:projectId', a(projects.destroy))
   r.post('/projects/:projectId/uploads', upload.single('file'), a(floors.upload))
 
+  r.post('/projects/:projectId/column-list', upload.single('file'), a(floors.uploadColumns))
+
   r.get('/floors/:floorId', a(floors.show))
   r.delete('/floors/:floorId', a(floors.destroy))
   r.get('/floors/:floorId/mesh-runs', a(runs.index))
   r.post('/floors/:floorId/mesh-runs', a(runs.create))
+  r.post('/floors/:floorId/mesh-jobs', a(runs.startJob))
+  r.get('/mesh-jobs/active', a(runs.activeJob))
+  r.get('/mesh-jobs/:jobId', a(runs.showJob))
+  r.delete('/mesh-jobs/:jobId', a(runs.cancelJob))
 
   r.post('/floors/:floorId/runs/map', a(runs.mapFrom))
   r.get('/floors/:floorId/layout-check', a(runs.layoutCheck))

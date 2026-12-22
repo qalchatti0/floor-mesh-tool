@@ -16,6 +16,7 @@ const ROWS = [
   { key: 'walls',   label: 'Walls',         swatch: '#c0392b', border: '#c0392b' },
   { key: 'beams',   label: 'Beams',         swatch: '#8e44ad', border: '#8e44ad' },
   { key: 'columns', label: 'Columns',       swatch: '#1a6b1a', border: '#1a6b1a' },
+  { key: 'leftout', label: 'Columns left out', swatch: '#fff', border: '#d9730d', optional: true },
   { key: 'mesh',    label: 'Refined mesh',  swatch: '#cfe3f7', border: '#2b4a6f', optional: true },
 ]
 

@@ -5,6 +5,8 @@ import { readAccessTables } from '../parser/accessReader.js'
 import { buildFloors } from '../parser/buildFloors.js'
 import { getOwnedProject } from '../models/projectModel.js'
 import { insertFloor, assertFloorOwner, getFloorJson, deleteFloor } from '../models/floorModel.js'
+import * as Lists from '../models/columnListModel.js'
+import { compareColumns, listEntry } from '../services/columnList.js'
 import { withTransaction } from '../db.js'
 import ExpressError from '../utils/ExpressError.js'
 
@@ -40,7 +42,27 @@ export function makeFloorController(db) {
     },
     async show(req, res) {
       await assertFloorOwner(db, req.user.id, req.params.floorId)
-      res.json({ floor: await getFloorJson(db, req.params.floorId) })
+      const floor = await getFloorJson(db, req.params.floorId)
+      const list = await Lists.currentEntry(db, floor.project_id, floor.story_label)
+      // the P3D columns of this level next to its own, or null when no P3D export is loaded
+      const column_list = list && {
+        id: list.id, source_filename: list.source_filename, uploaded_at: list.uploaded_at, has_story: !!list.entry,
+        ...(list.entry ? { columns: list.entry.columns, rejected: list.entry.rejected, compare: compareColumns(floor.plan_columns, list.entry.columns) } : {}),
+      }
+      res.json({ floor, column_list })
+    },
+    // The P3D model export as the source of the column list: only its columns are kept, per story.
+    async uploadColumns(req, res) {
+      const project = await getOwnedProject(db, req.user.id, req.params.projectId)
+      if (!req.file) throw new ExpressError('attach the P3D model .accdb export as the "file" field', 400)
+      const buf = req.file.buffer
+      const { stories, fileErrors } = buildFloors(readAccessTables(buf), { source_filename: req.file.originalname })
+      if (fileErrors.length) throw new ExpressError('the file is not a usable ETABS export', 400, fileErrors)
+      const byStory = Object.fromEntries(stories.map((f) => [f.story_label, listEntry(f)]).filter(([, e]) => e.columns.length))
+      if (!Object.keys(byStory).length) throw new ExpressError('no level with columns was found in this file', 400)
+      await Lists.insertColumnList(db, project.id, { source_filename: req.file.originalname,
+        source_sha256: crypto.createHash('sha256').update(buf).digest('hex'), stories: byStory })
+      res.status(201).json({ column_list: await Lists.currentListInfo(db, project.id) })
     },
     async destroy(req, res) {
       await assertFloorOwner(db, req.user.id, req.params.floorId)

@@ -89,6 +89,15 @@ export async function listMapSources(db, floorId) {
   return rows.map((r) => ({ ...r, floor_id: Number(r.floor_id), run_id: Number(r.run_id) }))
 }
 
+// How long the last run of this floor took, for the progress line (null = never timed).
+export async function lastRunSeconds(db, floorId, autoTune) {
+  const { rows } = await db.query(
+    `SELECT (params->>'run_seconds')::float8 AS s FROM mesh_runs
+      WHERE floor_id = $1 AND auto_tuned = $2 AND status = 'SUCCEEDED' AND params ? 'run_seconds'
+      ORDER BY id DESC LIMIT 1`, [floorId, !!autoTune])
+  return rows[0]?.s ?? null
+}
+
 export async function getRun(db, runId) {
   const { rows: [r] } = await db.query('SELECT * FROM mesh_runs WHERE id = $1', [runId])
   if (!r) throw new ExpressError('mesh run not found', 404)

@@ -28,6 +28,8 @@ const COLOR = {
   wall: '#c0392b',
   beam: '#8e44ad',
   column: '#1a6b1a',
+  leftOut: '#d9730d',
+  recorder: '#9aa3ae',
   boundary: '#334',
   mesh: '#2b4a6f',
   editAdd: '#0a8f3c',
@@ -44,6 +46,8 @@ export default function PlanCanvas({
   editAxis = null,      // 'X' | 'Y' | null - when set, a click proposes a line edit
   editType = 'ADD',
   onPickLine = null,    // callback({ axis, coordinate, edit_type })
+  columns = floor.plan_columns,   // the columns the mesh uses (solid dots)
+  leftOut = [],         // columns that are not used (hollow rings; grey = recorder frames)
   lineEdits = [],       // pending + stored edits, drawn as dashed full-span lines
 }) {
   // ---- view state -------------------------------------------------------
@@ -95,10 +99,15 @@ export default function PlanCanvas({
     return { seg: g, pts: [x1, y1, x2, y2] }
   }), [floor, view])
 
-  const colDots = useMemo(() => floor.plan_columns.map((c) => {
+  const colDots = useMemo(() => columns.map((c) => {
     const [x, y] = worldToScreen(c.x, c.y, view)
     return { col: c, x, y }
-  }), [floor, view])
+  }), [columns, view])
+
+  const leftDots = useMemo(() => leftOut.map((c) => {
+    const [x, y] = worldToScreen(c.x, c.y, view)
+    return { col: c, x, y }
+  }), [leftOut, view])
 
   const meshPolys = useMemo(() => meshToScreen(mesh, view), [mesh, view])
 
@@ -263,6 +272,16 @@ export default function PlanCanvas({
           )
         })}
       </Layer>
+
+      {/* Layer 3b - columns that are left out: shown, never dropped silently. */}
+      {layers.leftout && leftDots.length > 0 && (
+        <Layer listening={false}>
+          {leftDots.map(({ col, x, y }, k) => (
+            <Circle key={k} x={x} y={y} radius={col.recorder ? 3 : 4.5}
+                    stroke={col.recorder ? COLOR.recorder : COLOR.leftOut} strokeWidth={1.6} />
+          ))}
+        </Layer>
+      )}
 
       {/* Layer 4 - column plan points: forced nodes. Drawn last so they are
           never hidden by a slab fill. */}

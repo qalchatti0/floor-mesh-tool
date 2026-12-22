@@ -98,3 +98,13 @@ ul.checks { list-style: none; padding: 0; margin: 4px 0 8px; font-size: 13px; }
 ul.checks li.pass { color: #1f7a3a; }
 ul.checks li.fail { color: #b03030; font-weight: 600; }
 p.ai { background: #f5f8fc; border-left: 3px solid #1d5fa8; padding: 8px 10px; margin: 8px 0; }
+
+/* a run that is working */
+.progress { margin-top: 8px; }
+.progress p { margin: 6px 0; font-variant-numeric: tabular-nums; }
+.progress .bar { height: 5px; background: #e3e8ef; border-radius: 3px; overflow: hidden; }
+.progress .bar span { display: block; width: 35%; height: 100%; background: #1d5fa8; border-radius: 3px; animation: slide 1.4s ease-in-out infinite; }
+@keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.runbox { display: flex; flex-direction: column; gap: 8px; }
+summary { cursor: pointer; color: #1d5fa8; }
+details ul.issues { max-height: 220px; overflow-y: auto; margin-top: 4px; }

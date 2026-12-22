@@ -15,14 +15,18 @@ export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://
   // POST one JSON body to the service; a service problem becomes a FAILED result, never a throw.
   async function post(path, payload) {
     let r
+    const limit = Number(process.env.MESH_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
     try {
       r = await fetch(`${baseUrl}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(Number(process.env.MESH_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(limit),
       })
     } catch (e) {
+      if (e.name === 'TimeoutError') {
+        return { status: 'FAILED', rejection_reason: `the run passed the ${Math.round(limit / 1000)} s limit and was stopped`, engine_version: 'unknown', timed_out: true }
+      }
       return { status: 'FAILED', rejection_reason: `mesh service unreachable at ${baseUrl}: ${e.message}`, engine_version: 'unknown' }
     }
     const text = await r.text()
@@ -32,7 +36,18 @@ export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://
     return JSON.parse(text)
   }
 
+  // Stop a run that was started with this job id. Never throws: true when the service was reached.
+  async function cancel(jobId) {
+    try {
+      const r = await fetch(`${baseUrl}/cancel/${encodeURIComponent(jobId)}`, { method: 'POST', signal: AbortSignal.timeout(10000) })
+      return r.ok
+    } catch {
+      return false
+    }
+  }
+
   return {
+    cancel,
     async health() {
       try {
         const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(3000) })
@@ -41,9 +56,12 @@ export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://
         return { ok: false }
       }
     },
-    async mesh(floor, params, autoTune) {
+    // jobId (optional) makes the run one that cancel(jobId) can stop.
+    async mesh(floor, params, autoTune, jobId = null) {
       // Send only what the engine reads - the service validates the rest.
-      return post('/mesh', { floor, params, auto_tune: !!autoTune })
+      const out = await post('/mesh', { floor, params, auto_tune: !!autoTune, job_id: jobId })
+      if (out.timed_out && jobId) await cancel(jobId)      // do not leave the engine working on a run nobody waits for
+      return out
     },
     // Copy the mesh of floorA (nodes + elements of a stored run) onto floorB. A different layout comes back as status REJECTED.
     async map(floorA, meshA, floorB, params) {

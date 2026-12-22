@@ -150,6 +150,18 @@ CREATE TABLE IF NOT EXISTS plan_segments (
   CONSTRAINT plan_segments_uid_per_floor UNIQUE (floor_id, kind, etabs_uid)
 );
 
+-- The columns of a P3D model export, per story: {"P02": {"columns": [...], "rejected": [...]}, ...}.
+-- Rows are kept: a mesh run stores the id of the list it used (mesh_runs.params -> columns).
+CREATE TABLE IF NOT EXISTS column_lists (
+  id              BIGSERIAL PRIMARY KEY,
+  project_id      BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  source_filename TEXT   NOT NULL,
+  source_sha256   TEXT   NOT NULL,
+  stories         JSONB  NOT NULL,
+  uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT column_lists_once_per_file UNIQUE (project_id, source_sha256)
+);
+
 CREATE TABLE IF NOT EXISTS p3d_groups (
   id           BIGSERIAL PRIMARY KEY,
   floor_id     BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,

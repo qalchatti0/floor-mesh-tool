@@ -56,12 +56,21 @@ export const api = {
     return request(`/projects/${projectId}/uploads`, { method: 'POST', form })
   },
 
+  uploadColumns: (projectId, file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request(`/projects/${projectId}/column-list`, { method: 'POST', form })
+  },
+
   floor: (id) => request(`/floors/${id}`),
   deleteFloor: (id) => request(`/floors/${id}`, { method: 'DELETE' }),
   runs: (floorId, page = 0) => request(`/floors/${floorId}/mesh-runs?page=${page}`),
-  createRun: (floorId, body) => request(`/floors/${floorId}/mesh-runs`, { method: 'POST', body }),
+  startJob: (floorId, body) => request(`/floors/${floorId}/mesh-jobs`, { method: 'POST', body }),
+  activeJob: () => request('/mesh-jobs/active'),
+  job: (id) => request(`/mesh-jobs/${id}`),
+  cancelJob: (id) => request(`/mesh-jobs/${id}`, { method: 'DELETE' }),
   mapSources: (floorId) => request(`/floors/${floorId}/map-sources`),
-  layoutCheck: (floorId, sourceFloorId) => request(`/floors/${floorId}/layout-check?source_floor_id=${sourceFloorId}`),
+  layoutCheck: (floorId, sourceFloorId, sourceRunId) => request(`/floors/${floorId}/layout-check?source_floor_id=${sourceFloorId}&source_run_id=${sourceRunId}`),
   copyMesh: (floorId, sourceRunId) => request(`/floors/${floorId}/runs/map`, { method: 'POST', body: { source_run_id: sourceRunId } }),
   run: (id) => request(`/mesh-runs/${id}`),
   deleteRun: (id) => request(`/mesh-runs/${id}`, { method: 'DELETE' }),
