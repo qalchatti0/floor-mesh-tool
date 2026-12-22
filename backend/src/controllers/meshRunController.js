@@ -1,7 +1,7 @@
 import { assertFloorOwner, getFloorJson, getFloorProjectId } from '../models/floorModel.js'
 import * as Runs from '../models/meshRunModel.js'
 import * as Lists from '../models/columnListModel.js'
-import { compareColumns, withColumns } from '../services/columnList.js'
+import { compareColumns, entryForFloor, withColumns } from '../services/columnList.js'
 import { makeMeshJobs } from '../services/meshJobs.js'
 import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
@@ -69,8 +69,9 @@ async function chooseColumns(db, floor, source) {
   const list = await Lists.currentEntry(db, floor.project_id, floor.story_label)
   if (!list) throw new ExpressError('no P3D model export is loaded in this project', 400)
   if (!list.entry) throw new ExpressError(`the P3D export ${list.source_filename} has no columns on ${floor.story_label}`, 400)
-  return { floor: withColumns(floor, list.entry),
-    columns: { source: 'P3D', list_id: list.id, source_filename: list.source_filename, count: list.entry.columns.length } }
+  const entry = entryForFloor(list.entry, floor)
+  return { floor: withColumns(floor, entry),
+    columns: { source: 'P3D', list_id: list.id, source_filename: list.source_filename, count: entry.columns.length } }
 }
 
 // The floor with the columns a stored run was made with.
@@ -80,7 +81,7 @@ async function floorOfRun(db, floorId, run) {
   if (c?.source !== 'P3D') return floor
   const entry = await Lists.entryOfList(db, floor.project_id, c.list_id, floor.story_label)
   if (!entry) throw new ExpressError('the P3D column list of this run is gone', 409)
-  return withColumns(floor, entry)
+  return withColumns(floor, entryForFloor(entry, floor))
 }
 
 export function makeMeshRunController(db, meshClient) {

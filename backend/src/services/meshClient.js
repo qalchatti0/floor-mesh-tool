@@ -25,7 +25,7 @@ export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://
       })
     } catch (e) {
       if (e.name === 'TimeoutError') {
-        return { status: 'FAILED', rejection_reason: `the run passed the ${Math.round(limit / 1000)} s limit and was stopped`, engine_version: 'unknown', timed_out: true }
+        return { status: 'FAILED', rejection_reason: `no answer within the ${Math.round(limit / 1000)} s limit`, engine_version: 'unknown', timed_out: true }
       }
       return { status: 'FAILED', rejection_reason: `mesh service unreachable at ${baseUrl}: ${e.message}`, engine_version: 'unknown' }
     }

@@ -1,5 +1,5 @@
 // Mesh Run History - newest first. Select one to view it; tick two to compare.
-export default function RunHistory({ runs, selectedId, onSelect, compareIds, onToggleCompare, onDelete }) {
+export default function RunHistory({ runs, selectedId, onSelect, compareIds, onToggleCompare, onDelete, locked }) {
   if (!runs.length) return <div className="panel"><h3>Run history</h3><p className="muted">No runs yet.</p></div>
   return (
     <div className="panel">
@@ -16,7 +16,7 @@ export default function RunHistory({ runs, selectedId, onSelect, compareIds, onT
               <td className={r.status === 'SUCCEEDED' ? '' : 'warn'}>{r.status === 'SUCCEEDED' ? 'ok' : r.status.toLowerCase()}</td>
               <td>{r.element_count ?? '-'}</td>
               <td className="small">{Math.round(r.target_size_in)} / {Math.round(r.tolerance_t)}</td>
-              <td onClick={(e) => e.stopPropagation()}><button className="link danger" onClick={() => onDelete(r)}>×</button></td>
+              <td onClick={(e) => e.stopPropagation()}><button className="link danger" disabled={locked} onClick={() => onDelete(r)}>×</button></td>
             </tr>
           ))}
         </tbody>

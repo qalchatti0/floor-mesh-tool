@@ -89,7 +89,7 @@ export default function ProjectPage() {
         <button type="submit" disabled={!colFile || colBusy}>{colBusy ? 'Reading the file…' : 'Load column list'}</button>
         {colError && <p className="error-inline">{colError}</p>}
         {data.column_list
-          ? <p className="ok-inline wrap">In use: {data.column_list.source_filename}, {Object.keys(data.column_list.counts).length} levels with columns.</p>
+          ? <p className="ok-inline wrap">In use: {data.column_list.source_filename}, {data.column_list.levels} levels with columns.</p>
           : <p className="muted small">None loaded: every level meshes with its Gravity columns.</p>}
       </form>
 
@@ -104,7 +104,7 @@ export default function ProjectPage() {
                   <td><Link to={`/floors/${f.id}`}>{f.story_label}</Link></td>
                   <td>{f.shell_count}</td>
                   <td>{f.column_count}</td>
-                  <td>{data.column_list?.counts[f.story_label] ?? '-'}</td>
+                  <td>{f.p3d_column_count ?? '-'}</td>
                   <td>{f.segment_count}</td>
                   <td className={f.rejection_count ? 'warn' : ''}>{f.rejection_count}</td>
                   <td>{f.run_count}</td>

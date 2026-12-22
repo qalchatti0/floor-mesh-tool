@@ -54,8 +54,7 @@ export default function FloorPage() {
   const [compare, setCompare] = useState(null)
   const [hovered, setHovered] = useState(null)
   const [layers, setLayers] = useState({ shells: true, walls: true, beams: true, columns: true, leftout: true, mesh: true })
-  const floorRef = useRef(floorId)
-  floorRef.current = floorId
+  const sentEdits = useRef([])       // the line edits the working run was started with
   const [mainRef, mainSize] = useElementSize()
 
   const loadRuns = useCallback(() => api.runs(floorId).then((d) => { setRuns(d.runs); return d.runs }), [floorId])
@@ -113,7 +112,7 @@ export default function FloorPage() {
       if (j.state === 'DONE' && j.floor_id === Number(floorId)) {
         await loadRuns()
         if (stopped) return
-        setPending([]); setEditAxis(null)
+        setPending((p) => p.filter((e) => !sentEdits.current.includes(e)))      // edits picked while it worked stay
         setSelectedId(j.run_id)
       }
       if (!stopped) { setJob(null); setCancelling(false) }
@@ -130,7 +129,7 @@ export default function FloorPage() {
 
   async function startRun() {
     setStarting(true); setError(null); setNote(null)
-    const onFloor = floorId
+    sentEdits.current = pending
     try {
       const body = {
         auto_tune: autoTune,
@@ -139,7 +138,7 @@ export default function FloorPage() {
         params: runParams(params, allEdits),
       }
       const d = await api.startJob(floorId, body)
-      if (floorRef.current === onFloor) setJob(d.job)
+      setJob(d.job)        // also when another level was opened meanwhile: the page shows a run of any level
     } catch (e) {
       setError(e.message)
     } finally {
@@ -230,7 +229,7 @@ export default function FloorPage() {
                          inherited={inherited} />
           <CopyMeshPanel floorId={floorId} onCopied={meshCopied} disabled={busy} />
           <RunHistory runs={runs} selectedId={selectedId} onSelect={setSelectedId}
-                      compareIds={compareIds} onToggleCompare={toggleCompare} onDelete={deleteRun} />
+                      compareIds={compareIds} onToggleCompare={toggleCompare} onDelete={deleteRun} locked={busy} />
           <ComparePanel data={compare} onClose={() => { setCompare(null); setCompareIds([]) }} />
           <LayerTogglePanel layers={layers} onChange={setLayers} counts={counts} />
           <ShellInfoPanel shell={hovered} floor={floor} />

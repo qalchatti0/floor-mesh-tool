@@ -6,17 +6,34 @@
 // is dropped silently: every Gravity column that is not used is listed, and so
 // is every P3D column the parser could not use.
 //
+// A P3D column counts when it stands on the slab that is meshed, the GRAVITY slab.
+// The P3D file's own slab does not matter: on some levels it is smaller.
+//
 // Pure functions: floor JSON in, plain objects out.
 // ---------------------------------------------------------------------------
+import { onAnySlab } from '../parser/buildFloors.js'
+
 export const SAME_TOL = 3      // in: the two models agree on the column (their largest drafting difference is 2 in)
 export const MOVED_TOL = 36    // in: the same column, at another place in the P3D model (largest seen: 27 in)
 
-// The part of a parsed P3D story that is kept.
+// The part of a P3D story (parsed with allColumns) that is kept: every column, on a slab or not.
 export function listEntry(story) {
-  return {
-    columns: story.plan_columns,
-    rejected: story.rejections.filter((r) => r.kind === 'COLUMN').map((r) => ({ uid: r.uid, reason: r.reason })),
+  return { columns: story.plan_columns, unread: story.rejections.filter((r) => r.kind === 'COLUMN').map((r) => ({ uid: r.uid, reason: r.reason })) }
+}
+
+// The entry for one floor: { columns: on this floor's slab, rejected: the others, with the reason }.
+// A list stored before 12-21 evening was filtered by the P3D slab already; its runs keep exactly the columns they had.
+export function entryForFloor(entry, floor) {
+  if (entry.rejected) return entry
+  const at = new Map(floor.points.map((p) => [p.uid, p]))
+  const slabs = floor.shells.map((s) => s.vertices.map((u) => at.get(u)))
+  const columns = []
+  const rejected = [...entry.unread]
+  for (const c of entry.columns) {
+    if (onAnySlab(c.x, c.y, slabs)) columns.push(c)
+    else rejected.push({ uid: c.uid, x: c.x, y: c.y, section: c.section, reason: 'no slab under it on this level' })
   }
+  return { columns, rejected }
 }
 
 /**

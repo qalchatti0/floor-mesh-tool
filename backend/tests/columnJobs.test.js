@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import request from 'supertest'
+import ExcelJS from 'exceljs'
 import { setupDb, loggedInAgent, GRAVITY_ACCDB } from './helpers.js'
 import { buildApp } from '../src/app.js'
 import { insertFloor } from '../src/models/floorModel.js'
@@ -69,16 +70,37 @@ describe('runs with the P3D columns', () => {
 
   test('the engine gets the P3D columns, and the run keeps them after a newer list is loaded', async () => {
     const put = (sha, x) => insertColumnList(db, project, { source_filename: `${sha}.accdb`, source_sha256: sha,
-      stories: { P02: { columns: [col('9', x, 400)], rejected: [] } } })
+      stories: { P02: { columns: [col('9', x, 400), col('far', 5000, 400)], unread: [] } } })
     await put('one', 620)
     const r = await owner.post(`/api/floors/${f1}/mesh-runs`).send({ column_source: 'P3D', params: {} })
     expect(r.status).toBe(201)
     expect(gate.floors.at(-1).plan_columns.map((c) => c.uid)).toEqual(['9'])
     expect(r.body.run.params.columns).toMatchObject({ source: 'P3D', source_filename: 'one.accdb', count: 1 })
     expect(r.body.run.column_compare.left_out[0]).toMatchObject({ uid: 'C1', moved: true })
+    // on the slab of THIS level or not: the one outside is named, not dropped silently
+    const shown = (await owner.get(`/api/floors/${f1}`)).body.column_list
+    expect(shown.columns.map((c) => c.uid)).toEqual(['9'])
+    expect(shown.rejected).toMatchObject([{ uid: 'far', x: 5000 }])
     await put('two', 640)
     expect((await owner.get(`/api/floors/${f1}`)).body.column_list.columns[0].x).toBe(640)
     expect((await owner.get(`/api/mesh-runs/${r.body.run.id}`)).body.run.plan_columns[0].x).toBe(620)
+  })
+
+  test('export and copy use the columns of the run', async () => {
+    const run = (await owner.post(`/api/floors/${f1}/mesh-runs`).send({ column_source: 'P3D', params: {} })).body.run
+    const x = await owner.get(`/api/mesh-runs/${run.id}/export.xlsx`).buffer(true).parse((res, cb) => {
+      const parts = []; res.on('data', (c) => parts.push(c)); res.on('end', () => cb(null, Buffer.concat(parts)))
+    })
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(x.body)
+    const notes = {}
+    wb.getWorksheet('README').eachRow((r) => { notes[r.getCell(1).value] = String(r.getCell(2).value) })
+    expect(notes.Columns).toMatch(/1 columns of the P3D model two.accdb/)
+    expect(notes['Import into']).toMatch(/Gravity/)
+    expect(notes.CHECK).toMatch(/^1 of these columns/)
+    // P03 is not in the P3D file: the copy and its check are refused, not done with the Gravity columns
+    expect((await owner.post(`/api/floors/${f2}/runs/map`).send({ source_run_id: run.id })).status).toBe(400)
+    expect((await owner.get(`/api/floors/${f2}/layout-check?source_floor_id=${f1}&source_run_id=${run.id}`)).status).toBe(400)
   })
 
   test('a level the P3D file does not hold is refused, not meshed with other columns', async () => {
@@ -94,10 +116,18 @@ describe('runs with the P3D columns', () => {
   })
 
   const both = fs.existsSync(P3D_ACCDB) ? test : test.skip
-  both('the real P3D export gives 139 columns on P02 and 71 on L03', async () => {
+  both('the real exports: P3D columns are tested against the Gravity slab (L03 85, not the 71 on the P3D slab)', async () => {
+    await owner.post(`/api/projects/${project}/uploads`).field('stories', 'P02,L03').attach('file', GRAVITY_ACCDB)
     const r = await owner.post(`/api/projects/${project}/column-list`).attach('file', P3D_ACCDB)
     expect(r.status).toBe(201)
-    expect(r.body.column_list.counts).toMatchObject({ P02: 139, L03: 71 })
+    const { floors } = (await owner.get(`/api/projects/${project}`)).body
+    const real = (s) => floors.find((f) => f.story_label === s && f.column_count > 1)
+    expect([real('P02').p3d_column_count, real('L03').p3d_column_count]).toEqual([139, 85])
+    // no left-out column may be called missing when the P3D file has one there
+    const l03 = (await owner.get(`/api/floors/${real('L03').id}`)).body.column_list
+    for (const c of l03.compare.left_out.filter((x) => !x.moved)) {
+      expect(l03.rejected.some((q) => q.x !== undefined && Math.hypot(q.x - c.x, q.y - c.y) < 3)).toBe(false)
+    }
     expect((await other.post(`/api/projects/${project}/column-list`).attach('file', P3D_ACCDB)).status).toBe(404)
   })
 })

@@ -174,6 +174,13 @@ export async function buildWorkbook(floor, run) {
   info.addRow(['Elements', run.elements.length])
   info.addRow(['Existing joints reused', reusedJoints])
   info.addRow(['New joints', newJoints])
+  const c = run.params?.columns
+  info.addRow(['Import into', `the Gravity model this level came from: ${floor.source_filename || 'the ETABS export'}. Not into the P3D model, whose joint names differ.`])
+  info.addRow(['Columns', c?.source === 'P3D' ? `${c.count} columns of the P3D model ${c.source_filename}` : 'the columns of the Gravity model'])
+  if (c?.source === 'P3D') {
+    const off = floor.plan_columns.filter((q) => !floor.points.some((p) => Math.hypot(p.x - q.x, p.y - q.y) <= MATCH_TOL)).length
+    info.addRow(['CHECK', `${off} of these columns do not stand on a joint of the Gravity model: the slab gets a new joint there and is not connected to a Gravity column.`])
+  }
   info.addRow(['Before importing', 'delete the coarse floor objects of this story from the ETABS model; the refined quads replace them.'])
   return wb.xlsx.writeBuffer()
 }

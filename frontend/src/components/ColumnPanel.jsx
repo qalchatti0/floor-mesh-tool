@@ -45,8 +45,8 @@ export default function ColumnPanel({ floor, list, source, onSource, shown, disa
       )}
       {has && list.rejected.length > 0 && (
         <details>
-          <summary className="small">{list.rejected.length} P3D column(s) not on this level's slab</summary>
-          <ul className="issues">{list.rejected.map((r) => <li key={r.uid}><b>UID {r.uid}</b>: {r.reason}</li>)}</ul>
+          <summary className="small">{list.rejected.length} P3D column(s) not used: no slab of this level under them</summary>
+          <ul className="issues">{list.rejected.map((r) => <li key={r.uid}><b>UID {r.uid}</b>{r.x !== undefined ? ` at ${Math.round(r.x)}, ${Math.round(r.y)}` : ''}: {r.reason}</li>)}</ul>
         </details>
       )}
     </div>

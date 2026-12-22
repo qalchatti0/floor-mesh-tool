@@ -89,7 +89,7 @@ function pointInPolygon(x, y, pts) {
 }
 
 // Boundary-tolerant "is this plan point on any slab of this story".
-function onAnySlab(x, y, polygons) {
+export function onAnySlab(x, y, polygons) {
   for (const pts of polygons) {
     if (pointInPolygon(x, y, pts)) return true
     for (let i = 0; i < pts.length; i++) {
@@ -145,7 +145,8 @@ export function collectFloorObjects(rows) {
  *
  * IN : tables       output of readAccessTables()
  *      meta         { source_filename, source_sha256 }
- *      options      { stories: [..] optional filter }
+ *      options      { stories: [..] optional filter,
+ *                     allColumns: true keeps the columns that have no slab of THIS file under them }
  * OUT: { stories: [ floorJson, ... ], fileErrors: [ ... ] }
  */
 export function buildFloors(tables, meta = {}, options = {}) {
@@ -241,14 +242,14 @@ export function buildFloors(tables, meta = {}, options = {}) {
       walls: wallsByStory.get(story) || [],
       cols: colsByStory.get(story) || [],
       beams: beamsByStory.get(story) || [],
-      sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta,
+      sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta, allColumns: !!options.allColumns,
     }))
   }
   return { stories, fileErrors }
 }
 
 function buildOneStory(ctx) {
-  const { story, pts, floorObjs, walls, cols, beams, sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta } = ctx
+  const { story, pts, floorObjs, walls, cols, beams, sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta, allColumns } = ctx
   const rejections = []
   const warnings = []
   const usedPoints = new Set()
@@ -320,7 +321,7 @@ function buildOneStory(ctx) {
       continue
     }
     const p = pts.get(here[0])
-    if (!onAnySlab(p.x, p.y, polygons)) {
+    if (!allColumns && !onAnySlab(p.x, p.y, polygons)) {
       rejections.push({ kind: 'COLUMN', uid, reason: 'no slab under this column at this story (another tower?) - not a mesh constraint' })
       continue
     }
