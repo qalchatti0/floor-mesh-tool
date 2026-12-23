@@ -171,6 +171,8 @@ class Params:
     # grid-bend-1.6: bare sides of slab openings (interior holes) may move outward by up to this % of the
     # opening's width / depth. 0 = off, the output is identical to grid-bend-1.5. auto_tune never changes it.
     opening_growth: float = 0.0
+    # opening_snap (in): the sides of openings move out to a column, wall or beam line within this distance (app/openings.py). 0 = off.
+    opening_snap: float = 0.0
     # grid-bend-1.7 (rules M13-M16, "stacked rectangles"):
     # kink_limit: while lines bend, a move that turns a mesh line more than this (deg) is refused unless it makes
     # nothing worse - a column that would need a sharper bend gets its own line instead (more elements, straight
@@ -200,6 +202,8 @@ class Params:
     outline_follow: bool = True
     # line_turns (dev 4, owner rule "one element per bay"): a mesh line needed only up to a column turns out of the row there (app/lineturn.py).
     line_turns: bool = True
+    # row_shift: where the number of rows changes, the rows may be joined one over (app/crossturn.py, _shifted_rows).
+    row_shift: bool = True
     # split_slabs (dev 4): a floor made of separate slabs (expansion joints) is meshed slab by slab, each on its own grid lines, so a line needed
     # in one slab never cuts strips through the other. False = one set of lines over the whole floor.
     split_slabs: bool = True
@@ -1482,6 +1486,9 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     """One floor -> one mesh. With Params.line_merge (default) the R14 thin-bay merge runs first (see _merge_lines);
     line_merge=False is one plain build. Same floor and params give the same answer (result["line_merge"]["seconds"] aside)."""
     p = params or Params()
+    if floor.get("openings"):               # the solid slab first, then the openings are cut into its mesh (app/cutin.py)
+        from .cutin import finish, solid_floor
+        return finish(floor, p, mesh_floor(solid_floor(floor), replace(p, keep_target=True)))
     if p.split_slabs:
         parts = slab_parts(floor, p)
         if len(parts) > 1:
@@ -1683,6 +1690,7 @@ def join_slabs(floor, p, results):
         slab_of = {ids[u]: k for u, k in slab_of.items() if u in ids}
     fixed += _outline_corners(domain)
     _clear_joint(xy, quads, slab_of, fixed, segs)
+    n_pre = len(pre)
     ms = measure_mesh(xy, quads, domain, cols, segs, p, pre, area_domain=target, parents=[at[id(q)] for q in recs],
                       original=original, rim_cores=rim)
     lead = max(results, key=lambda r: r["metrics"]["slab_area"])
@@ -1705,6 +1713,8 @@ def join_slabs(floor, p, results):
     if posts:                  # counts over the whole floor, not of the largest slab
         out["post"] = {k: (any(q.get(k) for q in posts) if isinstance(v, bool) else sum(q.get(k, 0) for q in posts) if isinstance(v, (int, float))
                            else {n: sum(q.get(k, {}).get(n, 0) for q in posts) for n in v} if isinstance(v, dict) else v) for k, v in posts[0].items()}
+    if p.keep_target:
+        out["target"] = {"wkb": target.wkb, "slab": domain.wkb, "warnings": n_pre}
     out["slabs"] = [{"elements": len(r["elements"]), "bounds": [round(v, 1) for v in from_wkb(r["target"]["slab"]).bounds]} for r in results]
     return out
 
@@ -1816,19 +1826,26 @@ def _mesh_once(floor: dict, params: Params) -> dict:
     if not shells:
         return _rejected("no meshable slab polygons on this floor")
 
-    real_domain = unary_union([r["poly"] for r in shells])
-    domain = real_domain          # the mesh target; with opening_growth it becomes the slab minus the grown openings
-    domain_prep = prep(domain)
-    domain_boundary = domain.boundary
-
     cols = sorted((c for c in floor.get("plan_columns", [])
                    if c.get("section") not in p.exclude_column_sections
                    and str(c["uid"]) not in {str(u) for u in p.exclude_column_uids}),
                   key=lambda c: str(c["uid"]))
     segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+    from .cutin import moved_note
+    from .openings import slab_domain
+    real_domain, snapped = slab_domain([r["poly"] for r in shells], floor, p, cols, segs)
+    warnings += [moved_note(o) for o in snapped]
+    domain = real_domain          # the mesh target; with opening_growth it becomes the slab minus the grown openings
+    domain_prep = prep(domain)
+    domain_boundary = domain.boundary
     boundary_edges = []
     for r in shells:
         boundary_edges += axis_edges(r["xy"])
+    if snapped:          # a hole that got larger has no slab object edge in the list above
+        have = {tuple(round(v, 2) for v in e) for e in boundary_edges} | {tuple(round(v, 2) for v in e[2:] + e[:2]) for e in boundary_edges}
+        for g in getattr(real_domain, "geoms", [real_domain]):
+            for ring in [g.exterior, *g.interiors]:
+                boundary_edges += [e for e in axis_edges(_clean_ring(list(ring.coords)[:-1])) if tuple(round(v, 2) for v in e) not in have]
     growth_report: list = []
     holes = find_openings(real_domain, segs, float(p.opening_growth))
     growable = [(sd, h) for h in holes for sd in h["sides"] if not sd["lined"] and sd["limit"] > NODE_TOL]
@@ -2264,7 +2281,7 @@ def _hanging_nodes(nodes, boundary, tol=0.5):
     return [(ids[j], es[i]) for i, j in zip(*np.nonzero(hit)) if ids[j] not in es[i]]
 
 
-def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, parents=None, labels=None, original=(), rim_cores=None, keep_out=None, pairs=True):
+def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, parents=None, labels=None, original=(), rim_cores=None, keep_out=None, pairs=True, stop=None):
     """
     (b) the one measure / report function: works on any (xy, quads) mesh, whoever made it.
 
@@ -2272,7 +2289,8 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
          area_domain (the target slab; defaults to domain), parents (slab record per quad, for the straddle warning),
          labels (name per quad for warnings), original (ids of input-feature nodes), rim_cores (wall cores: unmeshed
          slab rims narrower than 50 in inside them are not an outline gap), keep_out (what a separate slab beside this one
-         takes: no element may lie on it), pairs (False = skip the element-on-element check, for the trial moves)
+         takes: no element may lie on it), pairs (False = for the trial moves: only what the hard checks need, without the element-on-element
+         check), stop (a function of the metrics known before the slab edge is measured: True = the move is lost already, return those)
     OUT: {"nodes": [...], "per_element": [{area, min_angle, aspect, longest_side, boundary}], "metrics": {...}}
     """
     bad = 0
@@ -2351,7 +2369,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     # length. Its ends need not be nodes (see build_chains for why).
     seg_full = 0
     seg_report = []
-    domain_buf = domain.buffer(OPENING_BUF)
+    of_slab = _of_slab(domain)
     ends = [(nodes_out[a_ - 1], nodes_out[b_ - 1]) for (a_, b_) in edges]
     runs_v, runs_h = collections.defaultdict(list), collections.defaultdict(list)          # by whole inch across the line: only these can lie along a wall there
     for na, nb in ends:
@@ -2375,7 +2393,9 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         spans.sort()
         # only the part of the wall that lies over the slab can have mesh edges along it; a stretch over
         # a slab opening (no slab on either side) has no element to carry an edge
-        need = _slab_intervals(domain_buf, vertical, c, lo, hi)
+        need = of_slab["need"].get((vertical, c, lo, hi))
+        if need is None:
+            need = of_slab["need"][vertical, c, lo, hi] = _slab_intervals(of_slab["buf"], vertical, c, lo, hi)
         req = sum(b_ - a_ for a_, b_ in need)
         covered = 0.0
         for ra, rb in need:
@@ -2435,30 +2455,6 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     # grid-bend-1.7 M13-M16: line kinks, edge skew, rectangle share, and the outline measured both ways
     xy_out = {n["local_uid"]: (n["x"], n["y"]) for n in nodes_out}
     quads_out = [list(u) for u in quads]
-    shape = sm.shape_summary(xy_out, quads_out)
-    target = area_domain if area_domain is not None else domain
-    om = sm.outline_match(target, xy_out, quads_out, rim_cores=rim_cores)
-    for what, pieces in (("slab not meshed", om["gaps"]), ("mesh beyond the slab edge", om["overhangs"])):
-        for pc in pieces:
-            if pc["width"] > OUTLINE_WARN_WIDTH:
-                warnings.append({"kind": "OUTLINE", "uid": f"{pc['x']:.0f},{pc['y']:.0f}",
-                                 "reason": f"{what}: {pc['area']:.0f} sq in, about {pc['width']:.0f} in wide - the mesh outline does not follow the slab here",
-                                 "x": round(pc["x"], 1), "y": round(pc["y"], 1)})
-    # grid-bend-1.8: wall ends (the study ruler's R11) and elements over openings (R13)
-    ends_ok, ends_total = _wall_ends(segs, nodes_out, edges, om["mesh"])
-    over_open = _elements_over_openings(xy_out, quads_out, domain)
-    overlaps = overlapping_pairs(xy_out, quads_out) if pairs else []
-    bays = sm.split_bays(xy_out, quads_out, cols) if pairs else None
-    for i, j, a in overlaps:
-        u = quads_out[i]
-        warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
-                         "x": round(sum(xy_out[n][0] for n in u) / len(u), 1), "y": round(sum(xy_out[n][1] for n in u) / len(u), 1)})
-    on_next = over_openings(xy_out, quads_out, [keep_out], each=True)[0] if keep_out is not None and not keep_out.is_empty else []
-    gap_widest = max([pc["width"] for pc in om["gaps"] if pc["area"] > 100.0] or [0.0])
-    # conformity: an edge used by one element must be on the outside boundary.
-    boundary_edges_used = sum(1 for v in edges.values() if v == 1)
-    over_shared = sum(1 for v in edges.values() if v > 2)
-
     metrics = {
         "element_count": len(quads),
         "node_count": len(nodes_out),
@@ -2471,8 +2467,8 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "segments_total": len(segs),
         "segments_fully_on_edges": seg_full,
         "bad_elements": bad,
-        "edges_shared_by_3plus": over_shared,
-        "boundary_edges": boundary_edges_used,
+        "edges_shared_by_3plus": sum(1 for v in edges.values() if v > 2),
+        "boundary_edges": sum(1 for v in edges.values() if v == 1),          # conformity: an edge used by one element must be on the outside boundary
         "min_angle_deg": round(min_angle_all, 2),
         "max_angle_deg": round(max_angle_all, 2),
         "elements_outside_angle_band": out_of_band,
@@ -2480,13 +2476,37 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "zero_length_edges": zero_edges,
         "hanging_nodes": len(hanging),
         "max_aspect": round(max_ratio_all, 3),
-        **shape,
-        **sm.all_node_summary(xy_out, quads_out),
+        **(sm.shape_summary(xy_out, quads_out) if pairs else {}),
+        **sm.all_node_summary(xy_out, quads_out, not pairs),
         "elements_aspect_over_15": sum(1 for pe in per_element if pe["aspect"] > MAX_ASPECT),
         "longest_side_interior": round(side_interior, 1),
         "longest_side_edge": round(side_edge, 1),
         "elements_side_interior_over": over_int,
         "elements_side_edge_over": over_edge,
+    }
+    if stop is not None and stop(metrics):
+        return {"nodes": nodes_out, "per_element": per_element, "metrics": metrics}
+    target = area_domain if area_domain is not None else domain
+    cells = sm.cells_of(xy_out, quads_out)
+    om = sm.outline_match(target, xy_out, quads_out, rim_cores=rim_cores, cells=cells)
+    for what, pieces in (("slab not meshed", om["gaps"]), ("mesh beyond the slab edge", om["overhangs"])):
+        for pc in pieces:
+            if pc["width"] > OUTLINE_WARN_WIDTH:
+                warnings.append({"kind": "OUTLINE", "uid": f"{pc['x']:.0f},{pc['y']:.0f}",
+                                 "reason": f"{what}: {pc['area']:.0f} sq in, about {pc['width']:.0f} in wide - the mesh outline does not follow the slab here",
+                                 "x": round(pc["x"], 1), "y": round(pc["y"], 1)})
+    # grid-bend-1.8: wall ends (the study ruler's R11) and elements over openings (R13)
+    ends_ok, ends_total = _wall_ends(segs, nodes_out, edges, om["mesh"])
+    over_open = _elements_over_openings(cells, of_slab["holes"])
+    overlaps = overlapping_pairs(xy_out, quads_out) if pairs else []
+    bays = sm.split_bays(xy_out, quads_out, cols) if pairs else None
+    for i, j, a in overlaps:
+        u = quads_out[i]
+        warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
+                         "x": round(sum(xy_out[n][0] for n in u) / len(u), 1), "y": round(sum(xy_out[n][1] for n in u) / len(u), 1)})
+    on_next = over_openings(xy_out, quads_out, [keep_out], each=True)[0] if keep_out is not None and not keep_out.is_empty else []
+    gap_widest = max([pc["width"] for pc in om["gaps"] if pc["area"] > 100.0] or [0.0])
+    metrics.update({
         "outline_gap_pct": round(om["gap_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
         "outline_over_pct": round(om["overhang_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
         "outline_widest_in": round(max([pc["width"] for pc in om["gaps"] + om["overhangs"]] or [0.0]), 1),
@@ -2497,7 +2517,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         **({"split_bays": bays[0], "column_bays": bays[1], "skewed_elements": sm.skewed_elements(xy_out, quads_out)} if pairs else {}),
         "overlapping_elements": len(overlaps) + sum(1 for a in on_next if a > OVERLAP_TOL),
         "neighbour_area": round(sum(a for a in on_next if a > OVERLAP_TOL), 1),
-    }
+    })
     return {"nodes": nodes_out, "per_element": per_element, "metrics": metrics}
 
 
@@ -2537,22 +2557,33 @@ def _columns_with_lines(cols, nodes_out, edges, grid_index):
 def _wall_ends(segs, nodes_out, edges, mesh):
     """The study ruler's R11 wall ends: both ends of every WALL (12 in or longer, touching the mesh) must lie on a node or
     on an element edge, each within 1 in; an end over a void (more than 1 in from the mesh) is fine. -> (ok, total)"""
-    from shapely.strtree import STRtree
-    ub = mesh.buffer(1.0)
-    elines = [LineString([(nodes_out[a - 1]["x"], nodes_out[a - 1]["y"]), (nodes_out[b - 1]["x"], nodes_out[b - 1]["y"])]) for a, b in edges]
-    tree = STRtree(elines) if elines else None
+    walls = [sg for sg in segs if sg["kind"] == "WALL" and math.hypot(sg["x2"] - sg["x1"], sg["y2"] - sg["y1"]) >= 12]
+    if not walls:
+        return 0, 0
     at = np.array([(n["x"], n["y"]) for n in nodes_out], dtype=float).reshape(-1, 2)
+    tip = np.array([[(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])] for sg in walls], dtype=float).reshape(-1, 2)
+    near = np.hypot(at[None, :, 0] - tip[:, None, 0], at[None, :, 1] - tip[:, None, 1]).min(axis=1, initial=np.inf).reshape(-1, 2).tolist()
+    ub = side = None
+
+    def on_side(x, y):          # within 1 in of an element edge
+        a, d, n = side
+        t = np.clip(((x - a[:, 0]) * d[:, 0] + (y - a[:, 1]) * d[:, 1]) / n, 0.0, 1.0)
+        return bool((np.hypot(a[:, 0] + t * d[:, 0] - x, a[:, 1] + t * d[:, 1] - y) <= 1.0).any())
     ok = total = 0
-    for sg in segs:
-        if sg["kind"] != "WALL" or math.hypot(sg["x2"] - sg["x1"], sg["y2"] - sg["y1"]) < 12 \
-                or not ub.intersects(LineString([(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])])):
+    for sg, d in zip(walls, near):
+        if max(d) <= 0.9:                    # both ends on a node: the wall touches the mesh and is fine
+            ok, total = ok + 2, total + 2
             continue
-        for ex, ey in ((sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])):
-            total += 1
-            pt = Point(ex, ey)
-            if not ub.contains(pt) or bool((np.hypot(at[:, 0] - ex, at[:, 1] - ey) <= 1.0).any()) \
-                    or (tree is not None and any(elines[i].distance(pt) <= 1.0 for i in tree.query(pt.buffer(1.5)))):
-                ok += 1
+        if ub is None:
+            ub = mesh.buffer(1.0)
+            shapely.prepare(ub)
+            e = np.array(list(edges), dtype=int).reshape(-1, 2) - 1
+            side = at[e[:, 0]], at[e[:, 1]] - at[e[:, 0]], np.maximum(((at[e[:, 1]] - at[e[:, 0]]) ** 2).sum(axis=1), 1e-12)
+        if not ub.intersects(LineString([(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])])):
+            continue
+        total += 2
+        for x, y, dn in ((sg["x1"], sg["y1"], d[0]), (sg["x2"], sg["y2"], d[1])):
+            ok += dn <= 1.0 or on_side(x, y) or not ub.contains(Point(x, y))
     return ok, total
 
 
@@ -2565,6 +2596,10 @@ def real_openings(domain):
             if h.area > 144.0:
                 out.append(h.buffer(-1.0, join_style=2).buffer(1.0, join_style=2))
     return out
+
+
+# what the measure needs of the slab alone: its outline a little wider, its openings, and the stretches of every wall that lie on it
+_of_slab = sm.Kept(lambda domain: {"buf": domain.buffer(OPENING_BUF), "holes": real_openings(domain), "need": {}})
 
 
 def over_opening(poly, holes):
@@ -2609,9 +2644,11 @@ def overlapping_pairs(xy, quads):
     return sorted((int(x), int(y), float(z)) for x, y, z in zip(i, j, a) if z > OVERLAP_TOL)
 
 
-def _elements_over_openings(xy, quads, domain):
-    holes = real_openings(domain)
-    return sum(1 for q in quads if over_opening(Polygon([xy[u] for u in q]), holes)) if holes else 0
+def _elements_over_openings(cells, holes):
+    look = ~shapely.is_valid(cells)
+    for h in holes:
+        look[~look] = shapely.intersects(cells[~look], h)
+    return sum(1 for g in cells[look] if over_opening(g, holes)) if holes else 0
 
 
 def _split_opening_corners(xy, quads, parents, labels, original, domain, tol=0.5, reach=60.0):
@@ -2780,9 +2817,9 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
     rim = unary_union([c["poly"] for c in cores]) if cores else None     # unmeshed rims inside cores are not an outline gap (owner 12-14)
     if p.post_passes:
 
-        def measure(pxy, pquads, target, rim_cores, pairs=False):
+        def measure(pxy, pquads, target, rim_cores, pairs=False, stop=None):
             cxy, cq, _ = post.compact(pxy, pquads)
-            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores, pairs=pairs)["metrics"]
+            return measure_mesh(cxy, cq, domain, cols, segs, p, [], area_domain=target, rim_cores=rim_cores, pairs=pairs, stop=stop)["metrics"]
 
         n_before = len(quads)
         xy, quads, original, area_domain, post_info = post.run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnings)
@@ -2826,7 +2863,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
-                   "opening_growth": p.opening_growth},
+                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap},
         "grid": {"x_lines": [round(v, 4) for v in xs], "y_lines": [round(v, 4) for v in ys]},
         "nodes": ms["nodes"],
         "elements": elements,
@@ -2905,7 +2942,8 @@ def suggest_column_exclusions(floor: dict, params: Params | None = None) -> list
             polys.append(poly if poly.is_valid else poly.buffer(0))
     if not polys:
         return []
-    return _suggest_exclusions(floor, p, unary_union(polys))
+    from .openings import slab_domain
+    return _suggest_exclusions(floor, p, slab_domain(polys, floor)[0])
 
 
 def _suggest_exclusions(floor, p, domain):

@@ -20,7 +20,7 @@ export const client = {
     return {
       status: 'SUCCEEDED', engine_version: 'fake-1', rejection_reason: null, params: { ...params },
       nodes: meshA.nodes.map((n) => ({ ...n, x: n.x + 0.1 })), elements: meshA.elements,
-      metrics: { element_count: meshA.elements.length, area_error: 0 }, validation_warnings: [], mapping,
+      metrics: { element_count: meshA.elements.length, area_error: 0 }, validation_warnings: [], mapping, ...(fake.openings && { openings: fake.openings }),
     }
   },
 }

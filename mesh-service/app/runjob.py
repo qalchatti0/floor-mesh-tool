@@ -37,7 +37,7 @@ def _stop_tree(proc: subprocess.Popen) -> None:
 
 
 def run(job_id: str, floor: dict, params: dict, auto: bool) -> dict:
-    env = dict(os.environ)
+    env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", **os.environ}          # as in tune.py: memory, not speed
     env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
     with _lock:
         if job_id in _cancelled:

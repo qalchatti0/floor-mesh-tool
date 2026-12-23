@@ -163,8 +163,8 @@ def test_recorder_frames_are_not_columns(rect_floor):
 @pytest.mark.parametrize("story", ["p03", "l02", "l06_t3"])
 def test_real_gravity_floor_meets_every_hard_rule(story):
     """Bellevue 218243, Gravity model: columns on nodes, walls on edges, nothing folded."""
-    from app.tune import auto_tune
-    r = auto_tune(load("gravity", story))
+    from app.meshcache import tuned
+    r = tuned(load("gravity", story))
     m = r["metrics"]
     assert m["columns_on_node"] >= m["columns_total"] - 1
     assert m["segments_fully_on_edges"] >= m["segments_total"] - 1
@@ -203,13 +203,13 @@ def test_against_the_hand_made_p3d_floors():
     Open: the bent global grid cannot end a line inside the floor as the hand mesh does; that is what
     still separates the counts.
     """
-    from app.tune import auto_tune
+    from app.meshcache import tuned
     total_e = total_t = 0
     for st in HAND_LIMIT:
         g = load("gravity", st)
         t = load("target", st)
         g["plan_columns"] = t["plan_columns"]
-        r = auto_tune(g)
+        r = tuned(g)
         n = r["metrics"]["element_count"]
         assert n <= HAND_LIMIT[st] * len(t["shells"]), f"{st}: {n} elements vs {len(t['shells'])} hand-made"
         total_e += n

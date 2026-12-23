@@ -21,14 +21,16 @@ import collections
 import itertools
 import math
 
-from shapely.geometry import LineString, Point
-
-from .lineturn import BEND, BEND_COST, _edges, _key, _turn
+from .lineturn import BEND, BEND_COST, _edges, _key, on_lines
 from .outline import _shape, _shape_ok
+from .tune import ask
 
 MAX_TURNS = 60
 RINGS = 2           # elements around the turn whose nodes settle
+SHIFT = 4           # rows: how far apart the two halves of a shifted row may be (see _shifted_rows)
+SHIFT_TRIES = 25    # shifted rows judged per round, the largest saving first
 STEPS = (40.0, 20.0, 10.0, 5.0)          # in: how far a free node may go in one step while it settles
+DEG = 180.0 / math.pi
 
 
 class _Net:
@@ -89,6 +91,20 @@ def _candidates(quads, keep, walls):
                 if c is None or c in line:
                     break
                 line.append(c)
+    # The corner of an opening (or of a notch in the slab edge) needs no line beyond it: both its lines end there.
+    corner = [s for s in sorted(net.rim) if len(net.nb[s]) == 4]
+    ends = {**spare, **{(s, n): _spare(net, s, n, keep, walls) for s in corner for n in sorted(net.nb[s]) if len(net.own[_key(s, n)]) == 2}}
+    for s in corner:
+        both = [n for n in sorted(net.nb[s]) if ends.get((s, n))]
+        if len(both) == 2:
+            sets.append(((s,), [ends[s, n] for n in both]))
+    # Two lines side by side that are needed up to s and e only (two corners of an opening, both edges of a strip between openings) end together:
+    # the three rows beyond become one, and the bay at s-e is split in two.
+    for (s, e), own in sorted(net.own.items()):
+        for i in own:
+            a, b = _across(quads[i], s, e)
+            if ends.get((s, a)) and ends.get((e, b)) and not set(ends[s, a]) & set(ends[e, b]):
+                sets.append(((s, e), [ends[s, a], ends[e, b]]))
     out = []
     for crossings, paths in sets:
         got = _merge(quads, net, crossings, paths)
@@ -152,25 +168,22 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
     """The free nodes of the new elements and of the elements around them move, a step at a time, to where the corners are nearest 90 deg, the lines
     straightest and no side is over the limit. Nodes in `held` stay; a node on the mesh edge slides along the slab edge when the outline is given (it never
     leaves it), else it stays. wide = no element should get narrower than this (see _narrowest). Returns the new points."""
-    near = {u for u in hot}
     inc = collections.defaultdict(list)
     for q in quads:
         for u in q:
             inc[u].append(q)
-    zone = near
+    zone = set(hot)
     for _ in range(RINGS):
         zone = zone | {v for u in zone for q in inc[u] for v in q}
-    area = [q for q in quads if any(u in zone for u in q)]
-    net = _Net(area)
-    whole = {u for u in zone if sum(1 for q in area if u in q) == len(inc[u])}
-    rim = {u for u in zone if sum(1 for q in inc[u]) and u in net.rim}
+    net = _Net([q for q in quads if any(u in zone for u in q)])
+    rim = {u for u in zone if inc[u] and u in net.rim}
     track = {}
     if outline is not None:
         for u in rim - set(held):
-            on = [r for r in outline.rings if r.distance(Point(pts[u])) <= 1.0]
-            if len(on) == 1:
-                track[u] = on[0]
-    free = sorted(u for u in zone if u not in held and u in whole and (u not in rim or u in track))
+            t = outline.track(pts[u])
+            if t is not None:
+                track[u] = t
+    free = sorted(u for u in zone if u not in held and (u not in rim or u in track))
     lines = {}
     for u in {v for f in free for v in net.nb[f]} | set(free):
         if u in net.rim:
@@ -180,56 +193,86 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
         elif len(net.nb[u]) == 3:
             lines[u] = None
     P = dict(pts)
+    dist, atan2, low = math.dist, math.atan2, limit - 3.0
 
     def bay(q):
-        x = [P[u] for u in q]
-        side = [math.dist(x[k], x[(k + 1) % 4]) for k in range(4)]
-        t = sum(20.0 + (s - limit) / 5.0 for s in side if s > limit - 3.0)
-        for k in range(4):
-            d = abs(_corner(x[k - 1], x[k], x[(k + 1) % 4]) - 90.0)
-            t += (d / 30.0) ** 2 + (50.0 + d if d > 58.0 else 0.0)
-        if wide > 0.0:
-            thin = wide - min(side[0] + side[2], side[1] + side[3]) / 2.0
-            t += 5.0 + thin if thin > 0.01 else 0.0
-        r = max(side[0] + side[2], side[1] + side[3]) / max(1e-6, min(side[0] + side[2], side[1] + side[3]))
-        return t + max(0.0, r - 8.0) + 2.0 * max(0.0, max(side) / max(1e-6, min(side)) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
-
-    def line(u):
-        if lines[u] is None:
-            g = min(_turn(P[a], P[u], P[b]) for a, b in itertools.combinations(sorted(net.nb[u]), 2))
-            return 15.0 + g / 2.0 if g > 43.0 else 0.0
+        a, b, c, d = P[q[0]], P[q[1]], P[q[2]], P[q[3]]
+        s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
+        most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
         t = 0.0
-        for a, b in lines[u]:
-            g = _turn(P[a], P[u], P[b])
-            t += (g / 20.0) ** 2 + (15.0 + g / 3.0 if g > 43.0 else 4.0 if g > BEND else 0.0)
+        if most > low:
+            for s in (s0, s1, s2, s3):
+                if s > low:
+                    t += 20.0 + (s - limit) / 5.0
+        (ax, ay), (bx, by), (cx, cy), (dx, dy) = a, b, c, d
+        ux, uy, vx, vy, wx, wy, zx, zy = bx - ax, by - ay, cx - bx, cy - by, dx - cx, dy - cy, ax - dx, ay - dy          # the four sides, one after the other
+        for e in (atan2(uy * zx - ux * zy, -(ux * zx + uy * zy)), atan2(vy * ux - vx * uy, -(ux * vx + uy * vy)),
+                  atan2(wy * vx - wx * vy, -(vx * wx + vy * wy)), atan2(zy * wx - zx * wy, -(wx * zx + wy * zy))):
+            e = abs(e * DEG - 90.0)
+            t += e * e / 900.0
+            if e > 58.0:
+                t += 50.0 + e
+        p, r = s0 + s2, s1 + s3
+        if p > r:
+            p, r = r, p
+        if wide > 0.0 and wide - p / 2.0 > 0.01:
+            t += 5.0 + wide - p / 2.0
+        if r > 8.0 * p:
+            t += r / max(1e-6, p) - 8.0
+        if most > 10.0 * least:
+            t += 2.0 * (most / max(1e-6, least) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
         return t
-    memo = {}
 
-    def bays(u):                  # the cost of the elements around u; an element whose corners did not move since is not measured again
+    def turn(a, u, b):
+        (ax, ay), (x, y), (bx, by) = P[a], P[u], P[b]
+        g = abs((atan2(by - y, bx - x) - atan2(y - ay, x - ax)) * DEG)
+        return 360.0 - g if g > 180.0 else g
+
+    def three(u):                 # a node with three sides: the straightest pair is the line, the third one ends there
+        a, b, c = net.nb[u]
+        g = min(turn(a, u, b), turn(a, u, c), turn(b, u, c))
+        return 15.0 + g / 2.0 if g > 43.0 else 0.0
+    # of the lines at and around u only those that have u in them change when u moves
+    straight = {u: [(a, v, b) for v in sorted(net.nb[u] | {u}) if lines.get(v) is not None for a, b in lines[v] if u in (a, v, b)] for u in free}
+    ends = {u: [v for v in sorted(net.nb[u] | {u}) if v in lines and lines[v] is None] for u in free}
+    # everything the cost at u depends on: when none of it moved since u found no better place with this step, it finds none again
+    needs = {u: sorted({v for q in inc[u] for v in q} | {w for t in straight[u] for w in t} | {w for v in ends[u] for w in net.nb[v] | {v}}) for u in free}
+
+    def cost(u, top):             # as soon as it is over the best so far the rest does not matter: no part is below zero
         t = 0.0
         for q in inc[u]:
-            k = tuple(P[v] for v in q)
-            c = memo.get(k)
-            if c is None:
-                c = memo[k] = bay(q)
-            t += c
+            t += bay(q)
+            if t >= top:
+                return t
+        for a, v, b in straight[u]:
+            g = turn(a, v, b)
+            t += g * g / 400.0 + (15.0 + g / 3.0 if g > 43.0 else 4.0 if g > BEND else 0.0)
+            if t >= top:
+                return t
+        for v in ends[u]:
+            t += three(v)
         return t
-    touch = {u: sorted(v for v in net.nb[u] | {u} if v in lines) for u in free}
     for step in STEPS:
+        rests, ways = {}, [(dx * step, dy * step) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7))]
         for _ in range(4):
             moved = False
             for u in free:
-                x, y = P[u]
-                best, at = bays(u) + sum(map(line, touch[u])), (x, y)
-                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)):
-                    P[u] = (x + dx * step, y + dy * step)
-                    if u in track:
-                        P[u] = track[u].interpolate(track[u].project(Point(P[u]))).coords[0]
-                    c = bays(u) + sum(map(line, touch[u]))
-                    if c < best - 1e-6:
-                        best, at = c, P[u]
+                around = [P[v] for v in needs[u]]
+                if rests.get(u) == around:
+                    continue
+                x, y = at = P[u]
+                best = cost(u, math.inf) - 1e-6
+                slide = track.get(u)
+                for dx, dy in ways:
+                    P[u] = (x + dx, y + dy) if slide is None else slide(x + dx, y + dy)
+                    c = cost(u, best)
+                    if c < best:
+                        best, at = c - 1e-6, P[u]
                 P[u] = at
-                moved = moved or at != (x, y)
+                if at == (x, y):
+                    rests[u] = around
+                else:
+                    moved = True
             if not moved:
                 break
     return P
@@ -238,6 +281,12 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
 def _ccw(q, xy):
     s = sum(xy[q[k]][0] * xy[q[(k + 1) % 4]][1] - xy[q[(k + 1) % 4]][0] * xy[q[k]][1] for k in range(4))
     return q if s > 0 else q[::-1]
+
+
+def _too_sharp(cells, fixed, xy):
+    """Is there a corner between three fixed nodes that no settling can open to 28-152 deg? The same answer whichever way round an element is listed."""
+    return any({q[k - 1], q[k], q[(k + 1) % 4]} <= fixed and not 28.0 < _corner(xy[q[k - 1]], xy[q[k]], xy[q[(k + 1) % 4]]) < 152.0
+               for q in (_ccw(c, xy) for c in cells) for k in range(4))
 
 
 def _layouts(xy, quads, cand, net, held, p, outline=None, wide=0.0):
@@ -312,15 +361,77 @@ def _part_rows(quads):
     return out
 
 
+def _half(net, quads, i, a, b, banned):
+    """The part of a row of elements that leaves element i through its side (a, b), up to the mesh edge: (rungs, elements), or None."""
+    rungs, els = [(a, b)], []
+    while True:
+        i = next((j for j in net.own[_key(a, b)] if j != i), None)
+        if i is None:
+            return rungs, els
+        if i in banned or i in els:
+            return None
+        a, b = _across(quads[i], a, b)
+        els.append(i)
+        rungs.append((a, b))
+
+
+def _across(q, a, b):
+    """The two nodes of q opposite its side a-b: (the one beside a, the one beside b)."""
+    k = q.index(a)
+    return (q[k - 1], q[(k + 2) % 4]) if q[(k + 1) % 4] == b else (q[(k + 1) % 4], q[(k + 2) % 4])
+
+
+def _shifted_rows(quads, clash, walls):
+    """The number of rows changes between two columns lines, and the rows were joined to the wrong ones: row 2 on the left runs up to row 1 on the right
+    where a hand mesh takes it down to row 2, and an extra line crosses the floor for it.
+
+        L0 ---- R0            L0 ---- R0        V = the strip of elements between the left and the right nodes. Row s ends at V from the left, row t
+        L1 -.   R1            L1 ---- R1        from the right: their halves go, and the elements of V between them are joined one row over.
+        L2 -.`- R2      ->    L2 ---- R2'
+             `- R3
+
+    Returns [(rungs that become one node, elements that go, {element of V: its new corners})]."""
+    net = _Net(quads)
+    out, seen = [], set()
+    for start in sorted(e for e, o in net.own.items() if len(o) == 1):
+        left, right, strip, i = [start[0]], [start[1]], [], net.own[start][0]
+        while i is not None and i not in strip:
+            strip.append(i)
+            a, b = _across(quads[i], left[-1], right[-1])
+            left.append(a)
+            right.append(b)
+            i = next((j for j in net.own[_key(a, b)] if j != i), None)
+        if i is not None or _key(left[-1], right[-1]) in seen:
+            continue
+        seen.add(start)
+        halves = {}
+        for k, i in enumerate(strip):
+            for side, u in (("L", left), ("R", right)):
+                h = _half(net, quads, i, u[k], u[k + 1], set(strip))
+                halves[side, k] = h if h is not None and not any(clash(*r) for r in h[0]) else None
+        for s in range(len(strip)):
+            for t in range(max(0, s - SHIFT), min(len(strip), s + SHIFT + 1)):
+                a, b = halves["L", s], halves["R", t]
+                if s == t or a is None or b is None or set(a[1]) & set(b[1]):
+                    continue
+                lo, hi = min(s, t), max(s, t)
+                if any(_key(left[k], right[k]) in walls for k in range(lo + 1, hi + 1)):
+                    continue
+                cells = {}
+                for k in range(lo, hi):
+                    cells[strip[k]] = [left[k + 1], right[k], right[k + 1], left[k + 2]] if t > s else [left[k], right[k + 1], right[k + 2], left[k + 1]]
+                out.append((a[0] + b[0], set(a[1]) | set(b[1]) | {strip[hi]}, cells))
+    return out
+
+
 def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=None):
     """Two lines side by side, one through a column on the left and the other through a column on the right, are ONE line of a hand mesh, a little
     sloped. Every row of elements whose two lines never both hold something at the same place goes: each pair of nodes becomes the one that has to
     stay. The same for a row that runs from a step of the mesh edge (see _part_rows). The nodes around settle, then the judge decides as in run. Returns (xy, quads, judgement, rows merged, {node gone: node it became})."""
     from .post import _chords
-    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     xy, quads, became = dict(xy), [list(q) for q in quads], {}
     rows, refused, wide = 0, set(), _narrowest(xy, quads)
-    on = {u: {k for k, w in enumerate(lines) if w.distance(Point(q)) <= 0.5} for u, q in xy.items()}
+    on = on_lines(xy, segs)
     point = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
     held = point | {u for u in xy if on[u]}
 
@@ -332,9 +443,11 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
     while rows < MAX_TURNS:
         rim = _Net(quads).rim
         cands = []
-        for rungs, els, steps in [(r, e, {}) for r, e in _chords(quads)] + _part_rows(quads):
+        lined = {e for e in _edges(quads) if on.get(e[0], set()) & on.get(e[1], set())}
+        whole = [(r, e, {}, {}) for r, e in _chords(quads)] + [(r, e, s, {}) for r, e, s in _part_rows(quads)]
+        for rungs, els, steps, cells in whole + ([(r, e, {}, c) for r, e, c in _shifted_rows(quads, clash, lined)] if p.row_shift else []):
             rungs = sorted(tuple(sorted(r)) for r in rungs)
-            sig = tuple(rungs)
+            sig = (tuple(rungs), tuple(sorted(tuple(q) for q in cells.values())))
             if sig in refused:
                 continue
             seen = [u for r in rungs for u in r]
@@ -344,11 +457,11 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
                 if log is not None:
                     log.append((len(els), "two fixed nodes in one place" if both else "row crosses itself", [tuple(round(v) for v in xy[u]) for r in both[:2] for u in r], len(both)))
                 continue
-            cands.append((-len(els), round(sum(math.dist(xy[a], xy[b]) for a, b in rungs) / len(rungs), 1), sig, els, steps))
-        done = False
-        for neg, width, sig, els, steps in sorted(cands, key=lambda t: t[:3]):
+            cands.append((-len(els), round(sum(math.dist(xy[a], xy[b]) for a, b in rungs) / len(rungs), 1), sig, els, steps, cells))
+        done, tried = False, 0
+        for neg, width, sig, els, steps, cells in sorted(cands, key=lambda t: (bool(t[5]),) + t[:3]):          # whole rows first
             to, pts = {}, dict(xy)
-            for a, b in sig:
+            for a, b in sig[0]:
                 if b in point or (a not in point and ((b in held) > (a in held) or ((b in held) == (a in held) and b in rim and a not in rim))):
                     a, b = b, a
                 to[b] = a
@@ -359,7 +472,9 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
                     pts[e] = min(outline.near(xy[e]), key=lambda q: (math.dist(q, xy[e]), q), default=xy[e])
             new = []
             for i, q in enumerate(quads):
-                if i not in els:
+                if i in cells:
+                    new.append(_ccw([to.get(v, v) for v in cells[i]], pts) if len({to.get(v, v) for v in cells[i]}) == 4 else [0, 0, 0, 0])
+                elif i not in els:
                     was, now = steps.get(i, (None, None))
                     new.append([to.get(v, v) for v in (now if u == was else u for u in q)])
             why = None
@@ -369,20 +484,29 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
             if why is None and any(q[k] in fixed and q[(k + 1) % 4] in fixed and math.dist(pts[q[k]], pts[q[(k + 1) % 4]]) > (p.edge_max_side if q[k] in rim or q[(k + 1) % 4] in rim else p.max_side) + 1e-6
                                    for q in new for k in range(4)):
                 why = "side too long between fixed nodes"
+            if why is None and cells:
+                tight = _too_sharp([[to.get(v, v) for v in c] for c in cells.values()], fixed, pts)
+                tried += 1
+                why = "corner between fixed nodes too sharp" if tight else "over the tries" if tried > SHIFT_TRIES else None
+                if tight:
+                    tried -= 1
+                if why == "over the tries":
+                    break
             if why is None:
                 used = {u for q in new for u in q}
                 pts = _settle({u: v for u, v in pts.items() if u in used}, new, set(to.values()) & used, held if outline is not None else fixed, min(p.max_side, p.edge_max_side), outline, wide)
-                st = judge(pts, new)
+                thin = _narrowest(pts, new) < wide - 0.5
+                st = cur if thin else ask(judge, pts, new, cur)
                 bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
-                if no_worse(st, cur) and -neg > BEND_COST * max(0, bends) and _narrowest(pts, new) >= wide - 0.5:
+                if not thin and no_worse(st, cur) and (bends <= 0 or (not cells and -neg > BEND_COST * bends)):          # rows joined one over never add a visible bend
                     became = {**{u: to.get(v, v) for u, v in became.items()}, **to}
                     xy, quads, cur, done = pts, new, st, True
                     rows += 1
                     break
-                why = "judge " + ",".join(k for k, v in st["profile"].items() if v > cur["profile"].get(k, 0))
+                why = "too thin" if thin else "judge " + ",".join(k for k, v in st["profile"].items() if v > cur["profile"].get(k, 0))
             refused.add(sig)
             if log is not None:
-                log.append((-neg, why, width, [tuple(round(v) for v in xy[u]) for u in sig[0]]))
+                log.append((-neg, why, width, [tuple(round(v) for v in xy[u]) for u in sig[0][0]]))
         if not done:
             break
     return xy, quads, cur, rows, became
@@ -392,12 +516,11 @@ def straighten(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None)
     """Straight lines and near-rectangles (owner 12-18). Where a line bends more than BEND or an element has a corner more than 30 deg off square, the
     free nodes there settle together. A step stays when no rule is worse and the bends and skewed corners weigh less. Returns (xy, judgement, steps)."""
     from . import shape_metrics as sm
-    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     net = _Net(quads)
-    held = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts) or any(w.distance(Point(q)) <= 0.5 for w in lines)} | (net.rim if outline is None else set())
+    held = {u for u, w in on_lines(xy, segs).items() if w or any(math.dist(xy[u], k) <= 0.5 for k in keep_pts)} | (net.rim if outline is None else set())
 
     def faults(pts):
-        out = [(abs(k["turn"]), (k["node"],)) for k in sm.kink_passes(pts, quads)[0] if abs(k["turn"]) > BEND]
+        out = [(abs(k["turn"]), (k["node"],)) for k in sm.kink_passes(pts, quads, False)[0] if abs(k["turn"]) > BEND]
         out += [(w, tuple(q)) for q in quads for w in [_shape([pts[u] for u in q], 1e9)[1]] if w > 30.0]
         return sorted(out, key=lambda t: (-round(t[0], 2), t[1]))
 
@@ -416,10 +539,10 @@ def straighten(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None)
             if pts == xy:
                 continue
             new = faults(pts)
-            if weight(new) >= weight(bad) - 0.05:
+            if weight(new) >= weight(bad) - 0.05 or _narrowest(pts, quads) < wide - 0.5:
                 continue
-            st = judge(pts, quads)
-            if no_worse(st, cur) and st["m"].get("kinks_all_over_30", 0) <= cur["m"].get("kinks_all_over_30", 0) and _narrowest(pts, quads) >= wide - 0.5:
+            st = ask(judge, pts, quads, cur)
+            if no_worse(st, cur) and st["m"].get("kinks_all_over_30", 0) <= cur["m"].get("kinks_all_over_30", 0):
                 xy, cur, bad, done = pts, st, new, True
                 steps += 1
                 break
@@ -430,10 +553,9 @@ def straighten(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None)
 
 def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None):
     """Returns (xy, quads, judgement, lines turned, elements saved, ids of the turning nodes). keep_pts = points whose nodes must stay."""
-    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     xy, quads = dict(xy), [list(q) for q in quads]
     keep = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
-    on = {u: {k for k, w in enumerate(lines) if w.distance(Point(q)) <= 0.5} for u, q in xy.items()}          # a node on a wall or beam never moves
+    on = on_lines(xy, segs)          # a node on a wall or beam never moves
     held = keep | {u for u, w in on.items() if w}
     n0, refused, at, wide = len(quads), set(), set(), _narrowest(xy, quads)
     for _ in range(MAX_TURNS):
@@ -445,9 +567,11 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None):
             if sig in refused:
                 continue
             for pts, els in _layouts(xy, quads, cand, net, held, p, outline, wide):
-                st = judge(pts, els)
+                if _narrowest(pts, els) < wide - 0.5:
+                    continue
+                st = ask(judge, pts, els, cur)
                 bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
-                if no_worse(st, cur) and cand[0] > BEND_COST * max(0, bends) and _narrowest(pts, els) >= wide - 0.5:
+                if no_worse(st, cur) and cand[0] > BEND_COST * max(0, bends):
                     xy, quads, cur, done = pts, els, st, True
                     at = (at & set(xy)) | set(cand[1])
                     break

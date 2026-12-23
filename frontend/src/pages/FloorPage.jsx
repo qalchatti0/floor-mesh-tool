@@ -24,6 +24,8 @@ import MeshParamsForm, { DEFAULT_PARAMS } from '../components/MeshParamsForm.jsx
 import CopyMeshPanel from '../components/CopyMeshPanel.jsx'
 import { runParams } from '../lib/meshParams.js'
 import ColumnPanel from '../components/ColumnPanel.jsx'
+import OpeningPanel from '../components/OpeningPanel.jsx'
+import { defaultTicks, offered, toggleTick } from '../lib/openings.js'
 import RunProgress from '../components/RunProgress.jsx'
 import { shownColumns } from '../lib/columns.js'
 import LineEditPanel from '../components/LineEditPanel.jsx'
@@ -40,6 +42,8 @@ export default function FloorPage() {
   const [error, setError] = useState(null)
   const [columnList, setColumnList] = useState(null)      // the P3D columns of this level, when a P3D export is loaded
   const [columnSource, setColumnSource] = useState('GRAVITY')
+  const [openingList, setOpeningList] = useState(null)    // the openings of this level, when an ETABS text model is loaded
+  const [ticked, setTicked] = useState([])                // the openings the next run cuts out (not taken from the shown run)
   const [job, setJob] = useState(null)                    // the run that is working now (it can be on another level)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
@@ -53,7 +57,7 @@ export default function FloorPage() {
   const [compareIds, setCompareIds] = useState([])
   const [compare, setCompare] = useState(null)
   const [hovered, setHovered] = useState(null)
-  const [layers, setLayers] = useState({ shells: true, walls: true, beams: true, columns: true, leftout: true, mesh: true })
+  const [layers, setLayers] = useState({ shells: true, walls: true, beams: true, columns: true, leftout: true, openings: true, mesh: true })
   const sentEdits = useRef([])       // the line edits the working run was started with
   const [mainRef, mainSize] = useElementSize()
 
@@ -62,12 +66,14 @@ export default function FloorPage() {
   // floor + history on entry; same stale-response guard as the Phase 2 viewer
   useEffect(() => {
     let cancelled = false
-    setFloor(null); setRun(null); setSelectedId(null); setError(null); setNote(null); setJob(null); setCancelling(false); setPending([]); setCompare(null); setCompareIds([])
+    setFloor(null); setOpeningList(null); setTicked([]); setRun(null); setSelectedId(null); setError(null); setNote(null); setJob(null); setCancelling(false); setPending([]); setCompare(null); setCompareIds([])
     Promise.all([api.floor(floorId), api.runs(floorId), api.activeJob()])
       .then(([f, r, j]) => {
         if (cancelled) return
         setFloor(f.floor)
         setColumnList(f.column_list)
+        setOpeningList(f.opening_list)
+        setTicked(defaultTicks(f.opening_list))
         setColumnSource(f.column_list?.has_story ? 'P3D' : 'GRAVITY')
         setJob(j.job)          // a run started before this page was opened
         setRuns(r.runs)
@@ -134,6 +140,8 @@ export default function FloorPage() {
       const body = {
         auto_tune: autoTune,
         column_source: columnSource,
+        openings: ticked,
+        opening_list_id: openingList?.id ?? null,
         parent_run_id: allEdits.length && run ? run.id : null,
         params: runParams(params, allEdits),
       }
@@ -201,6 +209,7 @@ export default function FloorPage() {
     beams: floor.plan_segments.filter((s) => s.kind === 'BEAM').length,
     columns: shown.used.length,
     leftout: shown.leftOut.length,
+    openings: offered(openingList).length,
     mesh: run && run.elements ? run.elements.length : 0,
   }
   const showMesh = layers.mesh && run && run.status === 'SUCCEEDED'
@@ -212,6 +221,7 @@ export default function FloorPage() {
       <div className="layout wide">
         <aside>
           <ColumnPanel floor={floor} list={columnList} source={columnSource} onSource={setColumnSource} shown={shown} disabled={busy} />
+          <OpeningPanel floor={floor} list={openingList} ticked={ticked} onTicked={setTicked} run={run} disabled={busy} />
           <div className="panel runbox">
             <button className="primary" onClick={startRun} disabled={busy}>
               {allEdits.length ? `Re-run with ${allEdits.length} line edit(s)` : 'Run mesh'}
@@ -252,6 +262,9 @@ export default function FloorPage() {
                 editType={editType}
                 onPickLine={(e) => setPending((p) => [...p, e])}
                 lineEdits={allEdits}
+                openings={offered(openingList)}
+                ticked={ticked}
+                onToggleOpening={busy ? null : (uid) => setTicked((t) => toggleTick(t, uid))}
               />
             )}
           </main>

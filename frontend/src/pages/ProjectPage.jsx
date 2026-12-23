@@ -14,6 +14,9 @@ export default function ProjectPage() {
   const [colFile, setColFile] = useState(null)
   const [colBusy, setColBusy] = useState(false)
   const [colError, setColError] = useState(null)
+  const [openFile, setOpenFile] = useState(null)
+  const [openBusy, setOpenBusy] = useState(false)
+  const [openError, setOpenError] = useState(null)
 
   function load() {
     api.project(projectId).then(setData).catch((e) => setError(e.message))
@@ -49,6 +52,20 @@ export default function ProjectPage() {
     }
   }
 
+  async function uploadOpenings(e) {
+    e.preventDefault()
+    if (!openFile) return
+    setOpenBusy(true); setOpenError(null)
+    try {
+      await api.uploadOpenings(projectId, openFile)
+      load()
+    } catch (err) {
+      setOpenError(err.details ? `${err.message}: ${[].concat(err.details).join('; ')}` : err.message)
+    } finally {
+      setOpenBusy(false)
+    }
+  }
+
   async function removeFloor(f) {
     const msg = f.run_count
       ? `Delete floor ${f.story_label} and its ${f.run_count} mesh run(s)? This cannot be undone.`
@@ -60,6 +77,7 @@ export default function ProjectPage() {
 
   if (error && !data) return <div className="error">{error}</div>
   if (!data) return <div className="loading">Loading project…</div>
+  const openings = data.opening_list
 
   return (
     <div className="page narrow">
@@ -93,11 +111,41 @@ export default function ProjectPage() {
           : <p className="muted small">None loaded: every level meshes with its Gravity columns.</p>}
       </form>
 
+      <form className="panel" onSubmit={uploadOpenings}>
+        <h3>Slab openings from the ETABS text model</h3>
+        <p className="muted">
+          The text model of the export above (.$et or .e2k). The Access export names the openings but holds no shape for them.
+          Only the slab openings are used; each floor page lets you tick which ones to cut out.
+        </p>
+        <input type="file" accept=".$et,.e2k" aria-label="ETABS text model" onChange={(e) => setOpenFile(e.target.files[0] || null)} />
+        <button type="submit" disabled={!openFile || openBusy}>{openBusy ? 'Reading the file…' : 'Load openings'}</button>
+        {openError && <p className="error-inline">{openError}</p>}
+        {openings
+          ? <p className="ok-inline wrap">In use: {openings.source_filename}, {openings.openings} openings on {openings.levels} levels.</p>
+          : <p className="muted small">None loaded: every level is meshed with a solid slab.</p>}
+        {openings && openings.wall_openings > 0 && <p className="muted small">{openings.wall_openings} wall opening(s) in the file are not used.</p>}
+        {openings && openings.floors_not_in_file.length > 0 && (
+          <p className="error-inline">These floors match no level name in the file: {openings.floors_not_in_file.join(', ')}.</p>
+        )}
+        {openings && openings.file_levels_not_in_project.length > 0 && (
+          <details>
+            <summary className="small">{openings.file_levels_not_in_project.length} level(s) of the file with openings are not in this project</summary>
+            <p className="muted small wrap">{openings.file_levels_not_in_project.join(', ')}</p>
+          </details>
+        )}
+        {openings && openings.unread.length > 0 && (
+          <details>
+            <summary className="small">{openings.unread.length} opening(s) whose shape could not be read</summary>
+            <ul className="issues">{openings.unread.map((u) => <li key={`${u.story}-${u.uid}`}><b>{u.story} {u.uid}</b>: {u.reason}</li>)}</ul>
+          </details>
+        )}
+      </form>
+
       <div className="panel">
         <h3>Floors</h3>
         {data.floors.length === 0 ? <p className="muted">No floors yet.</p> : (
           <table className="list">
-            <thead><tr><th>Story</th><th>Slabs</th><th>Columns</th><th>P3D columns</th><th>Walls/beams</th><th>Rejected</th><th>Runs</th><th>Source</th><th /></tr></thead>
+            <thead><tr><th>Story</th><th>Slabs</th><th>Columns</th><th>P3D columns</th><th>Openings</th><th>Walls/beams</th><th>Rejected</th><th>Runs</th><th>Source</th><th /></tr></thead>
             <tbody>
               {data.floors.map((f) => (
                 <tr key={f.id}>
@@ -105,6 +153,7 @@ export default function ProjectPage() {
                   <td>{f.shell_count}</td>
                   <td>{f.column_count}</td>
                   <td>{f.p3d_column_count ?? '-'}</td>
+                  <td>{f.opening_count ?? '-'}</td>
                   <td>{f.segment_count}</td>
                   <td className={f.rejection_count ? 'warn' : ''}>{f.rejection_count}</td>
                   <td>{f.run_count}</td>

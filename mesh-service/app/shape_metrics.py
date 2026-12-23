@@ -16,13 +16,30 @@ from __future__ import annotations
 import collections
 import math
 
+import numpy as np
+import shapely
 from shapely.geometry import Polygon
-from shapely.ops import unary_union
 
 RECT_TOL = 15.0          # M15: a "rectangle" has every corner within 75-105 deg
 SKEW_STRAIGHT = 5.0      # M14: an edge within this of an axis counts as straight
 CORNER_TURN = 30.0       # an outline turn this large or more is a slab corner, not a kink
 ZIGZAG_MIN = 10.0        # two adjacent kinks on one line count as a zig-zag when both turn at least this, opposite ways
+
+
+class Kept:
+    """What make(g) gave for the last few outlines g. The trial moves measure hundreds of meshes against the same slab, so what depends on the slab alone
+    is worked out once. By object, not by shape: a shapely outline never changes."""
+
+    def __init__(self, make, size=8):
+        self.make, self.size, self.have = make, size, []
+
+    def __call__(self, g):
+        for o, v in self.have:
+            if o is g:
+                return v
+        v = self.make(g)
+        self.have = self.have[1 - self.size:] + [(g, v)]
+        return v
 
 
 def line_kinks(xy, quads):
@@ -66,14 +83,14 @@ def _turn_deg(vin, vout):
     return math.degrees(math.atan2(vin[0] * vout[1] - vin[1] * vout[0], vin[0] * vout[0] + vin[1] * vout[1]))
 
 
-def kink_passes(xy, quads):
+def kink_passes(xy, quads, zigzags=True):
     """
     All-node kinks (ported from the study ruler demo_lib.kink_passes). Returns (passes, corners, zigzags).
     pass = {node, turn (signed deg, 0 = straight), kind in interior / T / outline, edges (a, b)}.
     Pairing at a node: interior with 4 edges = the two opposite pairs; a T node (3 edges) or a boundary node pairs
     the most-opposite edges (the stem of a T ends there). An outline turn of CORNER_TURN deg or more is a slab corner:
     listed in corners, never a pass. zigzags = [(node, node, turn1, turn2)]: adjacent passes on one line that turn
-    opposite ways, both at least ZIGZAG_MIN deg.
+    opposite ways, both at least ZIGZAG_MIN deg (zigzags=False: not looked for, the list stays empty).
     """
     edge_n = collections.defaultdict(int)
     for e in quads:
@@ -123,6 +140,8 @@ def kink_passes(xy, quads):
                 corners.append(n)
                 continue
             passes.append({"node": n, "turn": t, "kind": kd, "edges": (ka, kb)})
+    if not zigzags:
+        return passes, corners, []
     # chains -> zig-zags
     by_edge = collections.defaultdict(list)
     for i, p in enumerate(passes):
@@ -189,10 +208,12 @@ def grid_edge_share(xy, quads, dirs=(0.0,), tol=SKEW_STRAIGHT):
     return n_ok / n if n else 1.0
 
 
-def all_node_summary(xy, quads):
-    """The all-node numbers in one dict: kinks_all_over_30 / _45, kink_all_max_deg, zigzags, edges_grid5_pct."""
-    passes, _, zig = kink_passes(xy, quads)
+def all_node_summary(xy, quads, trial=False):
+    """The all-node numbers in one dict: kinks_all_over_30 / _45, kink_all_max_deg, zigzags, edges_grid5_pct. trial = only the kinks, for the trial moves."""
+    passes, _, zig = kink_passes(xy, quads, not trial)
     k = [abs(p["turn"]) for p in passes]
+    if trial:
+        return {"kinks_all_over_30": sum(1 for d in k if d > 30.0), "kinks_all_over_45": sum(1 for d in k if d > 45.0)}
     return {
         "kinks_all_over_30": sum(1 for d in k if d > 30.0),
         "kinks_all_over_45": sum(1 for d in k if d > 45.0),
@@ -341,7 +362,29 @@ def inscribed_width(pc, limit=400.0):
     return 2.0 * lo
 
 
-def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None):
+def cells_of(xy, quads):
+    """The elements as an array of shapely polygons."""
+    if any(len(q) != 4 for q in quads):          # a hand mesh may hold triangles
+        return np.array([Polygon([xy[u] for u in q]) for q in quads], dtype=object)
+    return shapely.polygons(np.array([[xy[u] for u in q] for q in quads], dtype=float).reshape(-1, 4, 2))
+
+
+_slab_edges = Kept(lambda slab: (slab.buffer(-OUTLINE_BUF), slab.buffer(OUTLINE_BUF)))
+_widths = {}          # inscribed width by piece: the pieces away from a trial move stay the same
+WIDTHS_MAX = 20000
+
+
+def _width(pc):
+    key = pc.wkb
+    w = _widths.get(key)
+    if w is None:
+        if len(_widths) >= WIDTHS_MAX:
+            _widths.clear()
+        w = _widths[key] = inscribed_width(pc)
+    return w
+
+
+def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
     """
     Slab not meshed and mesh off the slab, as areas (never netted against each other) and the widest piece.
     slab = shapely (Multi)Polygon of the region the mesh must cover (slab minus openings). As in the study ruler the
@@ -350,18 +393,17 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None):
     rim_cores (grid-bend-1.8) = shapely geometry of the wall cores: a piece of unmeshed slab that is at most
     RIM_MAX_WIDTH (44 in) wide and lies at least 90 % inside a core is the rim between an opening and the core walls -
     it is not a gap and is left out of the gap numbers. A wider piece in a core is a real gap.
-    Also returns mesh (the union of the elements) for the other measures.
+    Also returns mesh (the union of the elements) for the other measures. cells = cells_of(xy, quads) when the caller has them.
     """
-    polys = []
-    for q in quads:
-        pg = Polygon([xy[u] for u in q])
-        if not pg.is_valid:
-            pg = pg.buffer(0)
-        if pg.area > 0:
-            polys.append(pg)
-    mesh = unary_union(polys) if polys else Polygon()
-    gap = slab.buffer(-OUTLINE_BUF).difference(mesh.buffer(OUTLINE_BUF))
-    over = mesh.buffer(-OUTLINE_BUF).difference(slab.buffer(OUTLINE_BUF))
+    polys = np.array(cells_of(xy, quads) if cells is None else cells)
+    odd = ~shapely.is_valid(polys)
+    if odd.any():
+        polys[odd] = shapely.buffer(polys[odd], 0)
+    polys = polys[shapely.area(polys) > 0]
+    mesh = shapely.union_all(polys) if len(polys) else Polygon()
+    inner, outer = _slab_edges(slab)
+    gap = inner.difference(mesh.buffer(OUTLINE_BUF))
+    over = mesh.buffer(-OUTLINE_BUF).difference(outer)
 
     def pieces(g, rim=None):
         out = []
@@ -369,7 +411,7 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None):
         for pc in getattr(g, "geoms", [g]):
             if pc.is_empty or pc.area < min_piece:
                 continue
-            w = inscribed_width(pc) if pc.area >= 100.0 else (2.0 * pc.area / pc.length if pc.length > 0 else 0.0)
+            w = _width(pc) if pc.area >= 100.0 else (2.0 * pc.area / pc.length if pc.length > 0 else 0.0)
             if rim is not None and w <= RIM_MAX_WIDTH and pc.intersection(rim).area >= RIM_IN_CORE * pc.area:
                 skipped += pc.area
                 continue

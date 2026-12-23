@@ -207,6 +207,17 @@ export function buildFloors(tables, meta = {}, options = {}) {
 
   const floorObjects = collectFloorObjects(tables['Floor Object Connectivity'])
 
+  // Area objects assigned as openings that the export gives no geometry for: counted per story, so the floor page
+  // can say the level has openings that are not cut out.
+  const withShape = new Set([...floorObjects.keys(), ...(tables['Wall Object Connectivity'] || []).map(uidOf)])
+  const unshaped = new Map()      // story -> Set of uids
+  for (const r of tables['Area Assignments - Section Properties'] || []) {
+    if (String(r['Property Type']) !== 'Opening' || withShape.has(uidOf(r))) continue
+    const s = String(r.Story)
+    if (!unshaped.has(s)) unshaped.set(s, new Set())
+    unshaped.get(s).add(uidOf(r))
+  }
+
   // Group every object by story once.
   const byStory = (rows) => {
     const m = new Map()
@@ -243,13 +254,14 @@ export function buildFloors(tables, meta = {}, options = {}) {
       cols: colsByStory.get(story) || [],
       beams: beamsByStory.get(story) || [],
       sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta, allColumns: !!options.allColumns,
+      unshapedOpenings: unshaped.get(story)?.size || 0,
     }))
   }
   return { stories, fileErrors }
 }
 
 function buildOneStory(ctx) {
-  const { story, pts, floorObjs, walls, cols, beams, sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta, allColumns } = ctx
+  const { story, pts, floorObjs, walls, cols, beams, sectionByArea, diaphragmByArea, loadsByArea, slabProps, pointStory, frameSection, meta, allColumns, unshapedOpenings } = ctx
   const rejections = []
   const warnings = []
   const usedPoints = new Set()
@@ -260,8 +272,8 @@ function buildOneStory(ctx) {
   for (const f of floorObjs) {
     const assign = sectionByArea.get(f.uid)
     if (assign && assign.type !== 'Slab') {
-      // Openings live in the same table family. Their geometry is NOT in this
-      // export (see handoff) and openings are out of MVP scope anyway.
+      // Openings live in the same table family. Their geometry is normally NOT in
+      // this export (they are counted above); the shapes come from the ETABS text model.
       rejections.push({ kind: 'SHELL', uid: f.uid, reason: `property type ${assign.type} - not a slab, not meshed` })
       continue
     }
@@ -414,6 +426,7 @@ function buildOneStory(ctx) {
     plan_columns,
     plan_segments,
     p3d_groups: [],
+    unshaped_openings: unshapedOpenings,
     rejections,
     validation_warnings: warnings,
   }

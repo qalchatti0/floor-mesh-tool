@@ -19,6 +19,7 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
   const s = Number(value.snap_tol)
   const invalid = !(h > 0) || !(s >= 0) || s >= h / 2
   const badGrowth = value.opening_growth !== '' && !inRange(value.opening_growth, 'opening_growth')   // empty = 0
+  const badSnap = value.opening_snap !== '' && !inRange(value.opening_snap, 'opening_snap')   // empty = 0 = off
   const badEdge = !inRange(value.edge_max_side, 'edge_max_side')
   const badStrip = !inRange(value.min_strip, 'min_strip')
 
@@ -42,7 +43,11 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
         <label htmlFor="opening_growth">Opening tolerance (%)</label>
         <input id="opening_growth" name="opening_growth" type="number" min="0" max="20" step="1" value={value.opening_growth} onChange={handleChange}
                title="How far a bare opening side may move outward (% of the opening width / depth) so an existing grid line can form its edge. 0 = openings exactly as drawn." />
-        <small className="muted">0 = openings exactly as drawn. Up to 20 % larger lets a grid line form the edge.</small>
+        <small className="muted">0 = openings exactly as drawn. Up to 20 % larger lets a grid line form the edge. Only for holes between slab objects, not for the ticked openings.</small>
+        <label htmlFor="opening_snap">Move opening edges out to a column or wall within (in)</label>
+        <input id="opening_snap" name="opening_snap" type="number" min="0" max="60" step="1" value={value.opening_snap} onChange={handleChange}
+               title="A straight opening side moves outward to the nearest column, wall or beam line within this distance. 0 = off, at most 60." />
+        <small className="muted">0 = off. With a value the opening is drawn larger than modelled.</small>
       </fieldset>
       {/* user settings, kept whether or not auto-tune is on */}
       <fieldset disabled={disabled} className="params">
@@ -64,6 +69,7 @@ export default function MeshParamsForm({ value, onChange, autoTune, onAutoTune, 
       </label>
       {!autoTune && invalid && <p className="error-inline">s must be less than half of h.</p>}
       {badGrowth && <p className="error-inline">Opening tolerance must be between 0 and 20 %.</p>}
+      {badSnap && <p className="error-inline">The opening edge distance must be between 0 and 60 in.</p>}
       {badEdge && <p className="error-inline">Max side at slab edge must be between 300 and 1000 in.</p>}
       {badStrip && <p className="error-inline">Min strip width must be between 50 and 400 in.</p>}
     </div>

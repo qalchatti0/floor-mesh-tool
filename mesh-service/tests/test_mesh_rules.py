@@ -14,6 +14,7 @@ import pytest
 
 from app.engine import (MAX_ANGLE_HARD, MIN_ANGLE_HARD, Grid, Params, mesh_floor, quad_quality,
                         suggest_column_exclusions)
+from app.meshcache import tuned as cached_tune
 from app.tune import auto_tune
 from conftest import load
 
@@ -22,7 +23,7 @@ FLOORS = ["p01", "p02", "p03", "p04", "l00", "l01", "l02", "l03", "l04", "l05_t1
 
 @functools.lru_cache(maxsize=None)
 def tuned(story):
-    return auto_tune(load("gravity", story))
+    return cached_tune(load("gravity", story))
 
 
 # ---------------------------------------------------------------- unit: angles (M2, M12)

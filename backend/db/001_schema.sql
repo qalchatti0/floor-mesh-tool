@@ -162,6 +162,18 @@ CREATE TABLE IF NOT EXISTS column_lists (
   CONSTRAINT column_lists_once_per_file UNIQUE (project_id, source_sha256)
 );
 
+-- The slab openings of an ETABS text model, per story: {"P02": {"openings": [{uid, vertices}], "unread": [...]}, ...}.
+-- Rows are kept: a mesh run stores the id of the list it used (mesh_runs.params -> openings).
+CREATE TABLE IF NOT EXISTS opening_lists (
+  id              BIGSERIAL PRIMARY KEY,
+  project_id      BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  source_filename TEXT   NOT NULL,
+  source_sha256   TEXT   NOT NULL,
+  stories         JSONB  NOT NULL,
+  uploaded_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT opening_lists_once_per_file UNIQUE (project_id, source_sha256)
+);
+
 CREATE TABLE IF NOT EXISTS p3d_groups (
   id           BIGSERIAL PRIMARY KEY,
   floor_id     BIGINT NOT NULL REFERENCES floors(id) ON DELETE CASCADE,
@@ -270,6 +282,8 @@ CREATE INDEX IF NOT EXISTS mesh_shells_parent_idx   ON mesh_shells (parent_shell
 -- Every statement above is IF NOT EXISTS, so a database created by an earlier
 -- version would keep its old shape. These bring it to the current one.
 ALTER TABLE slab_props ADD COLUMN IF NOT EXISTS modeling_type TEXT;
+-- openings the .accdb export names without a shape; NULL = the floor was stored before this was counted
+ALTER TABLE floors ADD COLUMN IF NOT EXISTS unshaped_openings INTEGER;
 ALTER TABLE shell_vertices DROP CONSTRAINT IF EXISTS shell_vertices_point_id_fkey;
 ALTER TABLE shell_vertices ADD CONSTRAINT shell_vertices_point_id_fkey
   FOREIGN KEY (point_id) REFERENCES points(id) DEFERRABLE INITIALLY DEFERRED;

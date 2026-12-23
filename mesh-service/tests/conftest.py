@@ -7,6 +7,8 @@ import pytest
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..")))
 os.environ.setdefault("MESH_TUNE_WORKERS", "2")      # the suite itself runs in parallel: 16 tests x 10 workers would swamp the machine
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MESH_CACHE_DIR", os.path.join(HERE, ".mesh_cache"))      # finished meshes, keyed by engine files + floor + settings (app/meshcache.py)
 FIXTURES = os.path.abspath(os.path.join(HERE, "..", "..", "fixtures"))
 
 

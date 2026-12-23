@@ -27,7 +27,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
 from . import shape_metrics as sm
-from .tune import best_first, broken_count, broken_kinds, broken_profile, profile_no_worse
+from .tune import ask, best_first, broken_count, broken_kinds, broken_profile, profile_no_worse
 
 
 def _over(poly, holes):
@@ -53,6 +53,20 @@ MAX_COLLAPSES = 60       # strip-collapse restarts per floor (each restart re-ra
 def _score(measure, params, xy, quads, target, rim, shape=True):
     m = measure(xy, quads, target, rim)
     return {"m": m, "count": broken_count(m, params, shape), "kinds": broken_kinds(m, params, shape), "profile": broken_profile(m, params, shape)}
+
+
+def judge_of(measure, params, target, rim, shape=True):
+    """The judge of the passes: judge(xy, quads) -> judgement of a mesh. judge.against(xy, quads, cur) is the same for a trial move that cur has to lose to:
+    the slab edge, the slow part, is not measured when another rule is worse already (tune.ask)."""
+    def judge(xy, quads):
+        return _score(measure, params, xy, quads, target, rim, shape)
+
+    def against(xy, quads, cur):
+        def lost(m):
+            return not profile_no_worse(broken_profile(m, params, shape), cur["profile"])
+        return _score(lambda *a: measure(*a, stop=lost), params, xy, quads, target, rim, shape)
+    judge.against = against
+    return judge
 
 
 def _no_worse(new, cur):
@@ -258,7 +272,7 @@ def _collapse_one(pts, elems, p, geo, cur, judge):
             continue
         if any(not Polygon([newp[n] for n in e]).is_valid for e in new):
             continue
-        st = judge(newp, new)
+        st = ask(judge, newp, new, cur)
         if _no_worse(st, cur) and st["m"]["kinks_all_over_30"] <= cur["m"]["kinks_all_over_30"] + EXTRA_KINKS_PER_STRIP:
             used = {n for e in new for n in e}
             return {n: newp[n] for n in used}, new, st, rep
@@ -373,11 +387,17 @@ def _lines_and_edge(xy, quads, original, p, judge_edge, cur, geo, domain, target
         st["in_holes"] = over_openings(pts, els, drawn)
         return st
 
+    def against(pts, els, old):
+        st = ask(plain_judge, pts, els, old)
+        st["in_holes"] = over_openings(pts, els, drawn) if profile_no_worse({k: n for k, n in st["profile"].items() if k not in ("outline_gap", "outline_over")}, old["profile"]) else [math.inf] * len(drawn)
+        return st
+    judge_edge.against = against
+
     def edge_no_worse(new, old):                  # and the mesh never reaches further into a drawn opening than it did before these passes
         return _no_worse(new, old) and all(n <= s + 0.5 for n, s in zip(new["in_holes"], start))
     # one element per bay: a line needed only up to a column turns out of the row there (app/lineturn.py)
     if p.line_turns:
-        from . import crossturn, lineturn, outline
+        from . import crossturn, lanes, lineturn, outline
         hold = [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))] + list(outline._Outline(target).corners)
         # two lines that pass through neighbouring columns a little apart are one line first (app/crossturn.py)
         fewer = for_fewer(edge_no_worse) if pay else edge_as_one(edge_no_worse)
@@ -413,7 +433,11 @@ def _lines_and_edge(xy, quads, original, p, judge_edge, cur, geo, domain, target
             info["rows_merged_saved"] += n0 - len(quads)
             original = {became.get(u, u) for u in original}
             turn_nodes = {became.get(u, u) for u in turn_nodes} & {u for q in quads for u in q}
-            if k and not n:
+            xy, quads, cur, joined, became, ends = lanes.run(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape) if p.row_shift else (xy, quads, cur, 0, {}, set())
+            info["lanes_joined"] = info.get("lanes_joined", 0) + joined
+            original = {became.get(u, u) for u in original}
+            turn_nodes = ({became.get(u, u) for u in turn_nodes} & {u for q in quads for u in q}) | ends
+            if k and not n and not joined:
                 break
             xy, quads, cur, n, saved, at_x = crossturn.run(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape)
             info["crossing_turns"] += n
@@ -422,7 +446,7 @@ def _lines_and_edge(xy, quads, original, p, judge_edge, cur, geo, domain, target
             info["line_turns_saved"] += saved
             turn_nodes = (turn_nodes & {u for q in quads for u in q}) | at_x
             changed = changed or len(quads) < n0
-            if len(quads) == n0 or not n:
+            if len(quads) == n0 or not (n or joined):
                 break
         if changed and p.outline_follow:
             xy, cur, again = outline.square_up(xy, quads, geo, p, judge_edge, cur, edge_no_worse, ol.corners)
@@ -450,12 +474,7 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
     info["cores_without_inner_walls"] = sum(1 for c in cores if not c["inner"])
     rim = unary_union([c["poly"] for c in cores]) if cores else None
 
-    def judge(pts, els, tgt=None):
-        return _score(measure, p, pts, els, tgt if tgt is not None else target, rim, False)
-
-    def judge_edge(pts, els):           # the edge passes are judged with the shape rules too (30-150 deg corners, a line through every column)
-        return _score(measure, p, pts, els, target, rim)
-
+    judge = judge_of(measure, p, target, rim, False)
     cur = judge(xy, quads)
 
     # a. core slab
@@ -463,13 +482,15 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
         kept, gone = _remove_cores(xy, quads, cores)
         if gone is not None and len(kept) < len(quads):
             new_target = target.difference(gone)
-            st = judge(xy, kept, new_target)
+            judge = judge_of(measure, p, new_target, rim, False)
+            st = judge(xy, kept)
             info["core_elements_removed"] = len(quads) - len(kept)
             if not _no_worse(st, cur):
                 warnings.append({"kind": "CORE", "uid": "-",
                                  "reason": "removing the slab inside the cores leaves: " + ", ".join(sorted(st["kinds"] - cur["kinds"]) or ["more broken things"])})
             quads, target, cur = kept, new_target, st
 
+    judge_edge = judge_of(measure, p, target, rim)          # the edge passes are judged with the shape rules too (30-150 deg corners, a line through every column)
     geo = Geo(cols, segs, target)
 
     # b. strip collapse

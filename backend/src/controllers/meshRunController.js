@@ -2,6 +2,8 @@ import { assertFloorOwner, getFloorJson, getFloorProjectId } from '../models/flo
 import * as Runs from '../models/meshRunModel.js'
 import * as Lists from '../models/columnListModel.js'
 import { compareColumns, entryForFloor, withColumns } from '../services/columnList.js'
+import * as OpeningLists from '../models/openingListModel.js'
+import { entryForFloor as openingsForFloor, matchOpenings, withOpenings } from '../services/openingList.js'
 import { makeMeshJobs } from '../services/meshJobs.js'
 import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
@@ -25,6 +27,12 @@ function cleanParams(body) {
     const g = Number(body.params.opening_growth)
     if (!Number.isFinite(g) || g < 0 || g > 20) throw new ExpressError('opening_growth must be a number from 0 to 20 (percent)', 400)
     p.opening_growth = g
+  }
+  // how far an opening's sides may move out to a column or wall line, in inches (0 = off, openings as modelled)
+  if (body?.params?.opening_snap !== undefined && body.params.opening_snap !== '') {
+    const g = Number(body.params.opening_snap)
+    if (!Number.isFinite(g) || g < 0 || g > 60) throw new ExpressError('opening_snap must be a number from 0 to 60 (inches)', 400)
+    p.opening_snap = g
   }
   // step 8: user settings. mesh_core_slab is a yes / no; the two sizes are in inches with the ranges the engine API enforces too
   if (body?.params?.mesh_core_slab !== undefined) {
@@ -74,9 +82,50 @@ async function chooseColumns(db, floor, source) {
     columns: { source: 'P3D', list_id: list.id, source_filename: list.source_filename, count: entry.columns.length } }
 }
 
-// The floor with the columns a stored run was made with.
+// The openings a new run cuts out: the ticked ones of the current list. No uids = none.
+async function chooseOpenings(db, floor, uids, listId) {
+  if (uids === undefined || uids === null) return { openings: [], record: null }
+  if (!Array.isArray(uids)) throw new ExpressError('openings must be a list of opening names', 400)
+  const wanted = [...new Set(uids.map(String))]
+  if (!wanted.length) return { openings: [], record: null }
+  const list = await OpeningLists.currentEntry(db, floor.project_id, floor.story_label)
+  if (!list) throw new ExpressError('no ETABS text model is loaded in this project, so there is no opening to cut out', 400)
+  if (listId !== undefined && listId !== null && String(listId) !== String(list.id)) throw new ExpressError('another ETABS text model was loaded meanwhile: reload the page and check the ticked openings', 409)
+  const offered = new Map(list.entry ? openingsForFloor(list.entry, floor).openings.map((o) => [o.uid, o]) : [])
+  const unknown = wanted.filter((u) => !offered.has(u))
+  if (unknown.length) throw new ExpressError(`not an opening of ${floor.story_label} in ${list.source_filename}: ${unknown.join(', ')}`, 400)
+  return { openings: wanted.map((u) => offered.get(u)), record: { list_id: list.id, source_filename: list.source_filename, uids: wanted } }
+}
+
+// The openings a stored run was made with. A run without the field had none.
+async function openingsOfRun(db, floor, run) {
+  const o = run.params?.openings
+  if (!o?.uids?.length) return []
+  const entry = await OpeningLists.entryOfList(db, floor.project_id, o.list_id, floor.story_label)
+  const by = new Map((entry?.openings || []).map((q) => [q.uid, q]))
+  if (!o.uids.every((u) => by.has(u))) throw new ExpressError('the opening list of this run is gone', 409)
+  return o.uids.map((u) => by.get(u))
+}
+
+// For a copy: this level's openings that are the source run's openings, from the current list.
+async function matchingOpenings(db, floor, sourceOpenings) {
+  const list = await OpeningLists.currentEntry(db, floor.project_id, floor.story_label)
+  const openings = matchOpenings(sourceOpenings, list?.entry?.openings || [])
+  const used = new Set(openings.map((o) => o.uid))
+  const solid = list?.entry ? openingsForFloor(list.entry, floor).openings.filter((o) => !used.has(o.uid)).map((o) => o.uid) : []
+  return { openings, solid, record: openings.length ? { list_id: list.id, source_filename: list.source_filename, uids: openings.map((o) => o.uid) } : null }
+}
+
+// the run's params with the openings it was made with, and which of them the mesh left solid (none = no field)
+function recordOpenings(params, record, result) {
+  const { openings, ...rest } = params
+  return record ? { ...rest, openings: { ...record, partly: result.openings?.partly || [], not_cut: result.openings?.not_cut || [] } } : rest
+}
+
+// The floor with the columns and the openings a stored run was made with.
 async function floorOfRun(db, floorId, run) {
-  const floor = await getFloorJson(db, floorId)
+  const stored = await getFloorJson(db, floorId)
+  const floor = withOpenings(stored, await openingsOfRun(db, stored, run))
   const c = run.params?.columns
   if (c?.source !== 'P3D') return floor
   const entry = await Lists.entryOfList(db, floor.project_id, c.list_id, floor.story_label)
@@ -109,8 +158,10 @@ export function makeMeshRunController(db, meshClient) {
       const parent = await Runs.assertRunOwner(db, req.user.id, parentId)
       if (parent.floorId !== floorId) throw new ExpressError('parent run belongs to another floor', 400)
     }
-    const { floor, columns } = await chooseColumns(db, await getFloorJson(db, floorId), source)
-    return { floorId, floor, columns, params, parentId, autoTune: !!req.body?.auto_tune }
+    const stored = await getFloorJson(db, floorId)
+    const { openings, record } = await chooseOpenings(db, stored, req.body?.openings, req.body?.opening_list_id)
+    const { floor, columns } = await chooseColumns(db, stored, source)
+    return { floorId, floor: withOpenings(floor, openings), columns, openings: record, params, parentId, autoTune: !!req.body?.auto_tune }
   }
 
   // mesh and store; job = null for the plain request. Returns the run id, or null when the job was cancelled.
@@ -121,8 +172,8 @@ export function makeMeshRunController(db, meshClient) {
       if (job.state !== 'RUNNING') return null         // cancelled: nothing is stored
       job.storing = true
     }
-    // the run records its columns and its time inside its params (no schema change)
-    result.params = { ...(result.params || p.params), columns: p.columns, run_seconds: Math.round((Date.now() - t0) / 100) / 10 }
+    // the run records its columns, openings and time inside its params (no schema change)
+    result.params = recordOpenings({ ...(result.params || p.params), columns: p.columns, run_seconds: Math.round((Date.now() - t0) / 100) / 10 }, p.openings, result)
     return withTransaction(db, (client) =>
       Runs.insertRun(client, p.floorId, { params: p.params, auto_tune: p.autoTune, parent_run_id: p.parentId }, result))
   }
@@ -158,15 +209,20 @@ export function makeMeshRunController(db, meshClient) {
       const [ownB] = await mapFloors(db, req.user.id, floorId, src.floorId)
       const source = await Runs.getRun(db, src.runId)
       const floorA = await floorOfRun(db, src.floorId, source)
-      const { floor: floorB, columns } = await chooseColumns(db, ownB, source.params?.columns?.source)     // the same kind of column list as the source run
+      const { floor: withCols, columns } = await chooseColumns(db, ownB, source.params?.columns?.source)     // the same kind of column list as the source run
+      const { openings, record, solid } = await matchingOpenings(db, ownB, floorA.openings)
+      const floorB = withOpenings(withCols, openings)
       if (source.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be copied', 400)
       const result = await meshClient.map(floorA, { nodes: source.nodes, elements: source.elements }, floorB, source.params || {})
       if (result.status === 'FAILED') throw new ExpressError(result.rejection_reason, 502)
       if (result.status !== 'SUCCEEDED') {      // layout differs, or the copy would break a rule: nothing is stored
         return res.status(409).json({ error: result.rejection_reason, mapping: result.mapping || null })
       }
+      if (solid.length) {
+        result.validation_warnings = [...(result.validation_warnings || []), { kind: 'OPENING', uid: solid.join(', '), reason: 'opening(s) of this level that the copied run does not cut out: the slab is solid there' }]
+      }
       // the new run records where it came from inside its params (no schema change)
-      result.params = { ...result.params, columns, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
+      result.params = { ...recordOpenings(result.params || {}, record, result), columns, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
       const runId = await withTransaction(db, (client) => Runs.insertRun(client, floorId, { params: result.params, auto_tune: false, parent_run_id: null }, result))
       res.status(201).json({ run: await fullRun(runId) })
     },
@@ -183,7 +239,11 @@ export function makeMeshRunController(db, meshClient) {
         if (src.floorId !== Number(sourceFloorId)) throw new ExpressError('that run belongs to another level', 400)
         const run = await Runs.getRun(db, src.runId)
         floorA = await floorOfRun(db, src.floorId, run)
-        floorB = (await chooseColumns(db, floorB, run.params?.columns?.source)).floor
+        const { openings } = await matchingOpenings(db, floorB, floorA.openings)
+        floorB = withOpenings((await chooseColumns(db, floorB, run.params?.columns?.source)).floor, openings)
+      } else {
+        floorA = withOpenings(floorA)
+        floorB = withOpenings(floorB)
       }
       const out = await meshClient.layout(floorA, floorB)
       if (out.status === 'FAILED') throw new ExpressError(out.rejection_reason, 502)

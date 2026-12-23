@@ -62,6 +62,12 @@ export const api = {
     return request(`/projects/${projectId}/column-list`, { method: 'POST', form })
   },
 
+  uploadOpenings: (projectId, file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request(`/projects/${projectId}/openings`, { method: 'POST', form })
+  },
+
   floor: (id) => request(`/floors/${id}`),
   deleteFloor: (id) => request(`/floors/${id}`, { method: 'DELETE' }),
   runs: (floorId, page = 0) => request(`/floors/${floorId}/mesh-runs?page=${page}`),

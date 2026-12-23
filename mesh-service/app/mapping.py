@@ -28,6 +28,7 @@ from shapely.ops import unary_union
 from shapely.prepared import prep
 
 from . import post
+from .openings import pieces, slab_domain
 from .engine import ENGINE_VERSION, Params, _parent_of, measure_mesh, real_openings
 from .tune import broken_profile, hard_checks
 
@@ -39,8 +40,8 @@ DRIFT = "DriftRecorder"
 
 
 # ------------------------------------------------------------------ reading a floor
-def _slab_parts(floor, exclude_sections=()):
-    """The slab polygons (same reading as the engine) and their union. Returns (shells, domain); shells is [] when there is no slab."""
+def _slab_parts(floor, exclude_sections=(), p=None, cols=(), segs=(), notes=None):
+    """The slab polygons (same reading as the engine) and their union without the openings (app/openings.py; with p, opening_snap counts too). Returns (shells, domain); shells is [] when there is no slab."""
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     shells = []
     for sh in sorted(floor["shells"], key=lambda r: str(r["uid"])):
@@ -54,7 +55,10 @@ def _slab_parts(floor, exclude_sections=()):
             poly = poly.buffer(0)
         if poly.area > 0:
             shells.append({"rec": sh, "xy": xy, "poly": poly, "prep": prep(poly)})
-    domain = unary_union([r["poly"] for r in shells]) if shells else None
+    domain, moved = slab_domain([r["poly"] for r in shells], floor, p, cols, segs) if shells else (None, [])
+    if notes is not None:
+        from .cutin import moved_note
+        notes += [moved_note(o) for o in moved]
     return shells, domain
 
 
@@ -266,21 +270,28 @@ def _target_domain(domain, segs, cols, p):
 
 
 def _measure(xy, quads, floor, p, original, excluded_uids=(), parents=True):
-    """measure_mesh on one floor. Returns (measure_mesh result, warnings, the slab records)."""
-    shells, domain = _slab_parts(floor, p.exclude_sections)
+    """measure_mesh on one floor. Returns (measure_mesh result, warnings, the slab records, which openings are open)."""
     cols = sorted((c for c in floor.get("plan_columns", [])
                    if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in excluded_uids),
                   key=lambda c: str(c["uid"]))
     segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+    warnings: list = []
+    shells, domain = _slab_parts(floor, p.exclude_sections, p, cols, segs, warnings)
     cores = post.find_cores(segs, domain, cols)
     rim = unary_union([c["poly"] for c in cores]) if cores else None
-    warnings: list = []
     par = None
     if parents:
         par = [_parent_of(shells, Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4)) for q in quads]
     ms = measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=_target_domain(domain, segs, cols, p),
                       parents=par, original=original, rim_cores=rim)
-    return ms, warnings, par
+    state = {"cut": [], "partly": [], "not_cut": []}
+    if parents and floor.get("openings"):
+        from .cutin import opening_report, solid_floor
+        polys = [r["poly"] for r in shells]
+        ops = pieces(polys, floor, p, cols, segs)[1]
+        state, said = opening_report(floor, ops, slab_domain(polys, solid_floor(floor), p, cols, segs)[0], xy, quads, cols)
+        warnings += said
+    return ms, warnings, par, state
 
 
 def _rejected(reason, mapping=None):
@@ -332,8 +343,8 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
     off = {str(u) for u in p.exclude_column_uids}
     off_b = {str(m["cols_b"][j]["uid"]) for i, (j, _) in m["cols"].items() if str(m["cols_a"][i]["uid"]) in off}
 
-    ms_a, _, _ = _measure(xy_a, quads, floor_a, p, original, off, parents=False)
-    ms_b, warnings, parents = _measure(xy_b, quads, floor_b, p, original, off_b)
+    ms_a, _, _, _ = _measure(xy_a, quads, floor_a, p, original, off, parents=False)
+    ms_b, warnings, parents, opened = _measure(xy_b, quads, floor_b, p, original, off_b)
     # no rule may be broken more often than on the source, the shape rules (corner angles, a line through every column) included
     had = broken_profile(ms_a["metrics"], p, True)
     worse = sorted(k for k, n in broken_profile(ms_b["metrics"], p, True).items() if n > had.get(k, 0))
@@ -356,11 +367,12 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
                    "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
-                   "opening_growth": p.opening_growth, "mesh_core_slab": p.mesh_core_slab,
+                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap, "mesh_core_slab": p.mesh_core_slab,
                    "edge_max_side": p.edge_max_side, "min_strip": p.min_strip},
         "nodes": ms_b["nodes"],
         "elements": elements,
         "metrics": ms_b["metrics"],
         "validation_warnings": warnings,
+        "openings": opened,
         "mapping": mapping,
     }

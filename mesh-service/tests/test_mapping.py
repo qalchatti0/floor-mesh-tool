@@ -262,11 +262,11 @@ def test_a_copy_that_breaks_a_rule_more_often_than_the_source_is_refused(rect_fl
     real, calls = mapping._measure, []
 
     def fake(*a, **k):
-        ms, w, par = real(*a, **k)
+        ms, *rest = real(*a, **k)
         calls.append(1)
         ms["metrics"]["segments_total"] = 3
         ms["metrics"]["segments_fully_on_edges"] = 2 if len(calls) == 1 else 1        # the source misses one wall, the copy two
-        return ms, w, par
+        return ms, *rest
     src = mesh_floor(rect_floor, Params())
     assert map_mesh(src, rect_floor, copy.deepcopy(rect_floor), Params())["status"] == "SUCCEEDED"
     monkeypatch.setattr(mapping, "_measure", fake)

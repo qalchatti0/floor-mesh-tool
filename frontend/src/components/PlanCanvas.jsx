@@ -18,6 +18,7 @@ import { Stage, Layer, Line, Circle, Rect } from 'react-konva'
 import {
   fitToBox, worldToScreen, screenToWorld, zoomAt, panBy,
 } from '../lib/viewTransform.js'
+import { openingAt } from '../lib/openings.js'
 import { buildPointIndex, shellToScreenPoints, findShellAt, meshToScreen, sectionColor } from '../lib/floorGeometry.js'
 
 // Colours kept in one object so the mesh overlay in Phase 4 can match them.
@@ -34,6 +35,8 @@ const COLOR = {
   mesh: '#2b4a6f',
   editAdd: '#0a8f3c',
   editRemove: '#c0392b',
+  openingOn: '#223',
+  openingOff: '#8a94a6',
 }
 
 export default function PlanCanvas({
@@ -49,6 +52,9 @@ export default function PlanCanvas({
   columns = floor.plan_columns,   // the columns the mesh uses (solid dots)
   leftOut = [],         // columns that are not used (hollow rings; grey = recorder frames)
   lineEdits = [],       // pending + stored edits, drawn as dashed full-span lines
+  openings = [],        // slab openings of this level {uid, vertices, area}
+  ticked = [],          // the uids that the next run cuts out
+  onToggleOpening = null,   // callback(uid); null = a click changes nothing
 }) {
   // ---- view state -------------------------------------------------------
   // `view` is the ONLY state that pan and zoom touch. The floor data is never
@@ -109,6 +115,10 @@ export default function PlanCanvas({
     return { col: c, x, y }
   }), [leftOut, view])
 
+  const openingPolys = useMemo(() => openings.map((o) => ({
+    uid: o.uid, on: ticked.includes(o.uid), pts: o.vertices.flatMap(([x, y]) => worldToScreen(x, y, view)),
+  })), [openings, ticked, view])
+
   const meshPolys = useMemo(() => meshToScreen(mesh, view), [mesh, view])
 
   // Line edits are full-span: draw each across the whole floor box.
@@ -157,12 +167,19 @@ export default function PlanCanvas({
     dragRef.current = null
     downRef.current = null
     setPanning(false)
-    if (!start || !editAxis || !onPickLine) return
+    const picking = editAxis && onPickLine
+    const toggling = !editAxis && onToggleOpening && layers.openings     // picking a line wins over ticking an opening
+    if (!start || !(picking || toggling)) return
     const moved = Math.hypot(e.evt.clientX - start.x, e.evt.clientY - start.y)
     if (moved > 4) return
     const pos = stageRef.current.getPointerPosition()
     if (!pos) return
     const w = screenToWorld(pos.x, pos.y, view)
+    if (toggling) {
+      const hit = openingAt(openings, w.x, w.y)
+      if (hit) onToggleOpening(hit.uid)
+      return
+    }
     // round to 0.1 in - nobody means 1234.5678 in, and it keeps edits readable
     const coordinate = Math.round((editAxis === 'X' ? w.x : w.y) * 10) / 10
     onPickLine({ axis: editAxis, coordinate, edit_type: editType })
@@ -225,9 +242,9 @@ export default function PlanCanvas({
       </Layer>
 
       {/* Layer 2 - coarse slab shells. */}
-      {layers.shells && (
+      {(layers.shells || layers.openings) && (
         <Layer listening={false}>
-          {shellPolys.map(({ shell, pts }) => (
+          {layers.shells && shellPolys.map(({ shell, pts }) => (
             <Line
               key={shell.uid}
               points={pts}
@@ -239,6 +256,10 @@ export default function PlanCanvas({
               // points ourselves rather than scaling the layer - line widths
               // are already in true pixels and stay constant at any zoom.
             />
+          ))}
+          {/* ticked openings are holes in the slab: white, under the mesh */}
+          {layers.openings && openingPolys.filter((o) => o.on).map((o) => (
+            <Line key={`o${o.uid}`} points={o.pts} closed fill="#fff" />
           ))}
         </Layer>
       )}
@@ -258,6 +279,11 @@ export default function PlanCanvas({
       {/* Layer 3 - wall and beam segments: the forced lines the mesh must
           lay an edge along. */}
       <Layer listening={false}>
+        {/* opening outlines: above the mesh, under the walls */}
+        {layers.openings && openingPolys.map((o) => (
+          <Line key={`o${o.uid}`} points={o.pts} closed dash={o.on ? [6, 3] : [3, 3]}
+                stroke={o.on ? COLOR.openingOn : COLOR.openingOff} strokeWidth={o.on ? 1.4 : 0.8} />
+        ))}
         {segLines.map(({ seg, pts }) => {
           const show = seg.kind === 'WALL' ? layers.walls : layers.beams
           if (!show) return null

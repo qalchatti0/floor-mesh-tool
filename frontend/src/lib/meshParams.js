@@ -5,12 +5,12 @@
 // (pydantic MeshParams) enforce; the form only warns early.
 // ---------------------------------------------------------------------------
 export const DEFAULT_PARAMS = {
-  target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, exclude_drift: true,
+  target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, opening_snap: 0, exclude_drift: true,
   mesh_core_slab: true, edge_max_side: 565, min_strip: 200,
 }
 
 // [min, max] of each numeric user setting
-export const LIMITS = { opening_growth: [0, 20], edge_max_side: [300, 1000], min_strip: [50, 400] }
+export const LIMITS = { opening_growth: [0, 20], opening_snap: [0, 60], edge_max_side: [300, 1000], min_strip: [50, 400] }
 
 // true when the field holds a number inside its range (an empty field is not)
 export function inRange(value, key) {
@@ -27,6 +27,7 @@ export function runParams(params, lineEdits) {
     snap_tol: Number(params.snap_tol),
     wall_snap_tol: Number(params.wall_snap_tol),
     opening_growth: Number(params.opening_growth) || 0,
+    opening_snap: Number(params.opening_snap) || 0,
     mesh_core_slab: !!params.mesh_core_slab,
     edge_max_side: Number(params.edge_max_side),
     min_strip: Number(params.min_strip),

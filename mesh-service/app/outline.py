@@ -26,6 +26,7 @@ from shapely.prepared import prep
 from shapely.strtree import STRtree
 
 from . import shape_metrics as sm
+from .tune import ask
 
 KINK_MAX = 45.0
 ON_EDGE = 0.5            # a node this close to the outline / a wall is on it
@@ -105,6 +106,34 @@ class _Outline:
                     t = math.degrees(math.atan2(b[1] - p[1], b[0] - p[0]) - math.atan2(p[1] - a[1], p[0] - a[0]))
                     if abs((t + 180.0) % 360.0 - 180.0) >= CORNER_TURN:
                         self.corners.append(p)
+        self._tracks = {}
+
+    def track(self, at, reach=700.0):
+        """The slab edge under a node as a way to slide on: a function (x, y) -> the nearest point of that edge. None when the node stands on no edge or on
+        two. Only the sides within reach are looked at: no node goes further while it settles (crossturn.STEPS, four rounds each, at most two steps' length)."""
+        at = tuple(at)
+        if at in self._tracks:
+            return self._tracks[at]
+        P = Point(at)
+        on = [r for r in self.rings if r.distance(P) <= 1.0]
+        slide = None
+        if len(on) == 1:
+            cs = [(q[0], q[1]) for q in on[0].coords]
+            near = Polygon([(at[0] + i * reach, at[1] + j * reach) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+            sides = [(a[0], a[1], b[0] - a[0], b[1] - a[1], (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, b) for a, b in zip(cs, cs[1:])
+                     if a != b and near.intersects(LineString([a, b]))]
+
+            def slide(x, y):
+                best = None
+                for ax, ay, dx, dy, n, b in sides:
+                    t = ((x - ax) * dx + (y - ay) * dy) / n
+                    q = (ax, ay) if t <= 0.0 else b if t >= 1.0 else (ax + t * dx, ay + t * dy)
+                    d = (q[0] - x) ** 2 + (q[1] - y) ** 2
+                    if best is None or d < best:
+                        best, to = d, q
+                return to
+        self._tracks[at] = slide
+        return slide
 
     def misfit(self, poly):
         """Area off the slab minus area on it: summed over the elements it is gap + overhang less a constant."""
@@ -300,7 +329,7 @@ def slide(xy, quads, original, cols, outline, judge, cur, better):
     moved = 0
     xy = dict(xy)
     for _ in range(20):
-        passes = [ps for ps in sm.kink_passes(xy, quads)[0] if abs(ps["turn"]) > KINK_MAX]
+        passes = [ps for ps in sm.kink_passes(xy, quads, False)[0] if abs(ps["turn"]) > KINK_MAX]
         nb = _boundary_neighbours(quads)
         done = False
         for ps in sorted(passes, key=lambda s: (-abs(s["turn"]), s["node"])):
@@ -330,7 +359,7 @@ def slide(xy, quads, original, cols, outline, judge, cur, better):
                         continue
                     new = dict(xy)
                     new[b] = q
-                    st = judge(new, quads)
+                    st = ask(judge, new, quads, cur)
                     if better(st, cur):
                         xy, cur, done = new, st, True
                         original.discard(b)
@@ -426,14 +455,14 @@ def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, rea
                 n += 1
         if not n:
             break
-        st = judge(m.xy, m.quads)
+        st = ask(judge, m.xy, m.quads, cur)
         if not ok(st):
             m.xy, n = start, 0
             for u in free:
                 at = step(u)
                 if at:
                     was, m.xy[u] = m.xy[u], at
-                    st = judge(m.xy, m.quads)
+                    st = ask(judge, m.xy, m.quads, cur)
                     if ok(st):
                         cur = st
                         n += 1
@@ -463,7 +492,7 @@ def follow(xy, quads, original, cols, segs, outline, p, judge, cur, no_worse, ri
 
     def accept(new_xy, new_quads, key):
         nonlocal cur
-        st = judge(new_xy, new_quads)
+        st = ask(judge, new_xy, new_quads, cur)
         if not no_worse(st, cur) or st["m"].get("kinks_all_over_30", 0) > cur["m"].get("kinks_all_over_30", 0):      # nor a new visible bend
             refused.add(key)
             return False

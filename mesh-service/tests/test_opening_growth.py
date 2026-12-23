@@ -19,6 +19,7 @@ from shapely.ops import unary_union
 
 from app.engine import ENGINE_VERSION, NODE_TOL, Params, find_openings, mesh_floor
 from app.models import MeshParams
+from app.meshcache import tuned as cached_tune
 from app.tune import auto_tune, broken_rules
 from conftest import load
 from test_fixed_geometry import has_node, rect, wall_is_on_edges
@@ -31,7 +32,7 @@ WITH_OPENINGS = ["p01", "p02", "p03", "p04", "l00", "l02"]
 
 @functools.lru_cache(maxsize=None)
 def grown(story, pct):
-    return auto_tune(load("gravity", story), Params(opening_growth=float(pct)))
+    return cached_tune(load("gravity", story), Params(opening_growth=float(pct)))
 
 
 def slab(floor):

@@ -19,9 +19,10 @@ from __future__ import annotations
 import collections
 import math
 
-from shapely.geometry import LineString, Point
+import shapely
 
 from .outline import _shape, _shape_ok
+from .tune import ask
 
 MAX_TURNS = 200
 BEND = 29.0          # deg; a line turning more than this at a node shows as a bend (the metric counts over 30)
@@ -40,6 +41,17 @@ def _edges(quads):
 
 def _key(a, b):
     return (a, b) if a < b else (b, a)
+
+
+def on_lines(xy, segs, tol=0.5):
+    """{node: numbers of the walls / beams it stands on}"""
+    on = {u: set() for u in xy}
+    if segs and xy:
+        ids = list(xy)
+        lines = shapely.linestrings([[(g["x1"], g["y1"]), (g["x2"], g["y2"])] for g in segs])
+        for k, i in zip(*(shapely.distance(lines[:, None], shapely.points([xy[u] for u in ids])[None, :]) <= tol).nonzero()):
+            on[ids[i]].add(int(k))
+    return on
 
 
 def _walk(s, n, own, inc):
@@ -171,15 +183,14 @@ def _candidates(xy, quads, keep, on_wall, limit_in, limit_edge):
 
 def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
     """Returns (xy, quads, judgement, turns made, elements saved, ids of the turning nodes X still in the mesh). keep_pts = points whose nodes must stay (columns, wall ends, slab corners)."""
-    walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     xy, quads = dict(xy), [list(q) for q in quads]
     turns, n0, refused, at = 0, len(quads), set(), set()
     while turns < MAX_TURNS:
         keep = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
+        on = on_lines(xy, segs)
 
         def on_wall(a, b):
-            A, B = Point(xy[a]), Point(xy[b])
-            return any(w.distance(A) <= 0.5 and w.distance(B) <= 0.5 for w in walls)
+            return bool(on[a] & on[b])
         done = False
         tried = 0
         for neg, _, _, s, nxy, nq in _candidates(xy, quads, keep, on_wall, p.max_side, p.edge_max_side):
@@ -191,7 +202,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
                 break
             used = {u for q in nq for u in q}
             nxy = {u: v for u, v in nxy.items() if u in used}
-            st = judge(nxy, nq)
+            st = ask(judge, nxy, nq, cur)
             bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
             if no_worse(st, cur) and -neg > BEND_COST * max(0, bends):
                 at = (at & set(xy) & used) | {max(nxy)}           # X has the highest number; an earlier X may be gone with a later turn
@@ -211,4 +222,4 @@ def bends_at(xy, quads, nodes, over=30.0):
     150 deg would be needed not to): this bend IS the turn. A node that has four sides by now is no turn any more and counts as usual. Owner 12-17: the cap on visible bends leaves these out, and only these."""
     from . import shape_metrics as sm
     sides = collections.Counter(u for e in _edges(quads) for u in e)
-    return sum(1 for q in sm.kink_passes(xy, quads)[0] if q["node"] in nodes and sides[q["node"]] == 3 and abs(q["turn"]) > over)
+    return sum(1 for q in sm.kink_passes(xy, quads, False)[0] if q["node"] in nodes and sides[q["node"]] == 3 and abs(q["turn"]) > over)

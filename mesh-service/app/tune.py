@@ -157,6 +157,12 @@ def profile_no_worse(new: dict, cur: dict) -> bool:
     return all(n <= cur.get(k, 0) for k, n in new.items())
 
 
+def ask(judge, xy, quads, cur):
+    """judge(xy, quads) for a move that is only wanted when no rule is worse than in cur. A judge that can (post.judge_of) stops measuring as soon as one
+    is; the profile then holds that rule, so every 'no worse' says no, as it would after the full measure."""
+    return getattr(judge, "against", lambda a, b, _: judge(a, b))(xy, quads, cur)
+
+
 def _broken_cost(m: dict, params: Params) -> float:
     """What is wrong with a finalist that does not pass, in elements: BROKEN_COST per broken thing (the two shape rules included), OUTLINE_COST per
     piece of gap or overhang at the slab edge, KINK_HARD_COST more per line kink over 45 deg, KINK_COST per element short of RECT_TARGET.
@@ -235,7 +241,7 @@ def _build_many(floor: dict, params: list) -> list:
     import sys
     from concurrent.futures import ThreadPoolExecutor
     blob_floor = floor
-    env = dict(os.environ)
+    env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", **os.environ}          # else every worker reserves 0.8 GB for threads the engine never uses
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
 
@@ -272,6 +278,9 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     """
     base = base or Params()
+    if floor.get("openings"):               # tuned solid, then the openings are cut into that mesh (app/cutin.py)
+        from .cutin import finish, solid_floor
+        return finish(floor, base, auto_tune(solid_floor(floor), replace(base, keep_target=True), sizes, fractions, finalists))
     if base.split_slabs:
         from .engine import better_whole, join_slabs, slab_parts
         parts = slab_parts(floor, base)

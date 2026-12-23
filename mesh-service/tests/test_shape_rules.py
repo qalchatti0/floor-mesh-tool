@@ -12,6 +12,7 @@ from shapely.geometry import box
 
 from app import shape_metrics as sm
 from app.engine import ENGINE_VERSION, Params, mesh_floor
+from app.meshcache import tuned
 from app.tune import auto_tune
 from conftest import load
 
@@ -96,7 +97,7 @@ def tuned_hand():
 
     class OnDemand(dict):           # a floor is tuned when its test asks for it, so parallel workers build only their own
         def __missing__(self, s):
-            self[s] = auto_tune(hand_cols(s), shipped)
+            self[s] = tuned(hand_cols(s), shipped)
             return self[s]
     return OnDemand()
 

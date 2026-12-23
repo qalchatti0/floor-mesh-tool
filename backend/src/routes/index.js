@@ -13,9 +13,10 @@
 //   GET    /api/projects/:projectId      PATCH / DELETE same URL
 //   POST   /api/projects/:projectId/uploads     multipart "file" = the .accdb
 //   POST   /api/projects/:projectId/column-list multipart "file" = the P3D model .accdb, only its columns are kept
+//   POST   /api/projects/:projectId/openings    multipart "file" = the ETABS text model .$et / .e2k, only its slab openings are kept
 //   GET    /api/floors/:floorId          DELETE same URL
 //   GET    /api/floors/:floorId/mesh-runs?page=0
-//   POST   /api/floors/:floorId/mesh-runs       {params, auto_tune, parent_run_id, column_source: GRAVITY | P3D}
+//   POST   /api/floors/:floorId/mesh-runs       {params, auto_tune, parent_run_id, column_source: GRAVITY | P3D, openings: [uid]}
 //   POST   /api/floors/:floorId/mesh-jobs       same body, answers at once; the run works in the background
 //   GET    /api/mesh-jobs/active         the user's run that is working now, or null
 //   GET    /api/mesh-jobs/:jobId         DELETE same URL = cancel
@@ -81,6 +82,8 @@ export function buildRouter({ db, meshClient }) {
   r.post('/projects/:projectId/uploads', upload.single('file'), a(floors.upload))
 
   r.post('/projects/:projectId/column-list', upload.single('file'), a(floors.uploadColumns))
+
+  r.post('/projects/:projectId/openings', upload.single('file'), a(floors.uploadOpenings))
 
   r.get('/floors/:floorId', a(floors.show))
   r.delete('/floors/:floorId', a(floors.destroy))
