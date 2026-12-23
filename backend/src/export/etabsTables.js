@@ -12,12 +12,8 @@
 //     Area Assignments - Summary           section + diaphragm per quad
 //     Area Load Assignments - Uniform      loads per quad (inherited from the parent)
 //
-// NAMING
-//   A mesh node that coincides with an existing joint at this story (a column
-//   top, a wall corner, a slab vertex) REUSES that joint's ETABS unique name -
-//   otherwise ETABS would get two coincident joints and the column would not
-//   connect to the slab. New nodes and quads get names that cannot clash with
-//   the model's numeric names: "FM<run>-P<n>" and "FM<run>-F<n>".
+// NAMING, joint reuse and load inheritance: meshExport.js (shared with the
+//   model export, etabsModel.js).
 //
 // SHEET LAYOUT (ETABS's own Excel table format)
 //   row 1  "TABLE:  <table name>"
@@ -28,8 +24,7 @@
 //   STATUS: written to that format, NOT yet imported into ETABS - see the handoff.
 // ---------------------------------------------------------------------------
 import ExcelJS from 'exceljs'
-
-const MATCH_TOL = 0.01
+import { MATCH_TOL, prepareMesh } from './meshExport.js'
 
 function polygonArea(pts) {
   let a = 0
@@ -59,65 +54,25 @@ function perimeter(pts) {
 export function buildEtabsTables(floor, run) {
   const story = floor.story_label
   const z = floor.story_elev_z
-  const prefix = `FM${run.id}-`
+  const { nodes, elements } = prepareMesh(floor, run)
 
-  // grid lookup for "is there an existing joint here"
-  const bucket = new Map()
-  const key = (x, y) => `${Math.round(x)},${Math.round(y)}`
-  for (const p of floor.points) {
-    if (Math.abs(p.z - z) > 1e-6) continue
-    const k = key(p.x, p.y)
-    if (!bucket.has(k)) bucket.set(k, [])
-    bucket.get(k).push(p)
-  }
-  const findJoint = (x, y) => {
-    const rx = Math.round(x)
-    const ry = Math.round(y)
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-      for (const p of bucket.get(`${rx + dx},${ry + dy}`) || []) {
-        if (Math.abs(p.x - x) <= MATCH_TOL && Math.abs(p.y - y) <= MATCH_TOL) return p
-      }
-    }
-    return null
-  }
-
-  const nodeName = new Map()
   const pointRows = []
   let reused = 0
-  for (const n of run.nodes) {
-    const j = findJoint(n.x, n.y)
-    if (j) {
-      nodeName.set(n.local_uid, j.uid)   // existing joint: already in the model, not re-written
-      reused++
-      continue
-    }
-    const name = `${prefix}P${n.local_uid}`
-    nodeName.set(n.local_uid, name)
+  for (const { node: n, name, joint } of nodes.values()) {
+    if (joint) { reused++; continue }                     // existing joint: already in the model, not re-written
     pointRows.push([name, 'No', story, `MP${n.local_uid}`, 'No', n.x, n.y, z])
   }
-
-  const nodeXY = new Map(run.nodes.map((n) => [n.local_uid, n]))
-  const loadsByParent = new Map()
-  for (const l of floor.shell_loads) {
-    if (!loadsByParent.has(l.shell_uid)) loadsByParent.set(l.shell_uid, [])
-    loadsByParent.get(l.shell_uid).push(l)
-  }
-  const diaphragm = new Map(floor.shells.map((s) => [s.uid, s.diaphragm]))
 
   const floorRows = []
   const sectionRows = []
   const summaryRows = []
   const loadRows = []
-  for (const e of run.elements) {
-    const name = `${prefix}F${e.local_uid}`
-    const label = `MF${e.local_uid}`
-    const pts = e.nodes.map((k) => nodeXY.get(k))
-    floorRows.push([name, story, label, ...e.nodes.map((k) => nodeName.get(k)), perimeter(pts), polygonArea(pts), 1])
+  for (const { element: e, name, label, loads, diaphragm } of elements) {
+    const pts = e.nodes.map((k) => nodes.get(k).node)
+    floorRows.push([name, story, label, ...e.nodes.map((k) => nodes.get(k).name), perimeter(pts), polygonArea(pts), 1])
     sectionRows.push([story, label, name, e.section, 'Slab'])
-    summaryRows.push([story, label, name, e.section, 'Slab', diaphragm.get(e.parent_uid) || null, null])
-    for (const l of loadsByParent.get(e.parent_uid) || []) {
-      loadRows.push([story, label, name, l.pattern, l.direction, l.load_ksi])
-    }
+    summaryRows.push([story, label, name, e.section, 'Slab', diaphragm, null])
+    for (const l of loads) loadRows.push([story, label, name, l.pattern, l.direction, l.load_ksi])
   }
 
   return {

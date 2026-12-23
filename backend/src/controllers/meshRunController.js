@@ -7,6 +7,7 @@ import { entryForFloor as openingsForFloor, matchOpenings, withOpenings } from '
 import { makeMeshJobs } from '../services/meshJobs.js'
 import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
+import { buildEtabsModel, checkEtabsModel } from '../export/etabsModel.js'
 import { complete, buildExplainPrompt } from '../ai/provider.js'
 import ExpressError from '../utils/ExpressError.js'
 
@@ -131,6 +132,15 @@ async function floorOfRun(db, floorId, run) {
   const entry = await Lists.entryOfList(db, floor.project_id, c.list_id, floor.story_label)
   if (!entry) throw new ExpressError('the P3D column list of this run is gone', 409)
   return withColumns(floor, entryForFloor(entry, floor))
+}
+
+// A later upload of the same level in the same project makes this floor's meshes old.
+async function newerUploadOf(db, floorId) {
+  const { rows } = await db.query(
+    `SELECT n.source_filename FROM floors f JOIN floors n
+        ON n.project_id = f.project_id AND n.story_label = f.story_label AND n.id > f.id
+      WHERE f.id = $1 ORDER BY n.id DESC LIMIT 1`, [floorId])
+  return rows[0]?.source_filename ?? null
 }
 
 export function makeMeshRunController(db, meshClient) {
@@ -293,6 +303,18 @@ export function makeMeshRunController(db, meshClient) {
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       res.setHeader('Content-Disposition', `attachment; filename="mesh_${safe}_run${runId}.xlsx"`)
       res.send(Buffer.from(buf))
+    },
+    // The csi-model/1 file for the CSI bridge, or 409 with every reason it cannot be written.
+    async exportModel(req, res) {
+      const { runId, floorId } = await Runs.assertRunOwner(db, req.user.id, req.params.runId)
+      const run = await Runs.getRun(db, runId)
+      if (run.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be exported', 400)
+      const floor = await floorOfRun(db, floorId, run)
+      const problems = checkEtabsModel(floor, run, { newerUpload: await newerUploadOf(db, floorId) })
+      if (problems.length) throw new ExpressError('this run cannot be exported as an ETABS model', 409, problems)
+      const safe = floor.story_label.replace(/[^A-Za-z0-9]+/g, '_')
+      res.setHeader('Content-Disposition', `attachment; filename="mesh_${safe}_run${runId}.csi.json"`)
+      res.json(buildEtabsModel(floor, run))
     },
     async explain(req, res) {
       const { runId, floorId } = await Runs.assertRunOwner(db, req.user.id, req.params.runId)
