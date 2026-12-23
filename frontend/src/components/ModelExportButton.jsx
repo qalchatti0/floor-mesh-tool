@@ -17,7 +17,8 @@ export default function ModelExportButton({ run }) {
       const url = URL.createObjectURL(new Blob([JSON.stringify(model, null, 1)], { type: 'application/json' }))
       const a = document.createElement('a')
       a.href = url
-      a.download = `mesh_run${run.id}.csi.json`
+      const story = (model.areas[0]?.story || 'floor').replace(/[^A-Za-z0-9]+/g, '_')
+      a.download = `mesh_${story}_run${run.id}.csi.json`
       a.click()
       URL.revokeObjectURL(url)
     } catch (e) {
