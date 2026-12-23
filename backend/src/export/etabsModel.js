@@ -18,6 +18,8 @@
 //   referred to by name, never redefined ("patterns" and "materials" are empty).
 //
 // checkEtabsModel() lists why a run must not be exported. Empty = build it.
+//   A column needs a node. A wall end needs a node OR may lie on an element
+//   side: the engine puts none where a wall piece meets a coupling beam in line.
 // ---------------------------------------------------------------------------
 import { MATCH_TOL, jointFinder, prepareMesh } from './meshExport.js'
 import { ON_SLAB_TOL, onAnySlab, shoelaceArea } from '../parser/buildFloors.js'
@@ -94,7 +96,17 @@ function split(floor, elements) {
   return { slabs, replaced: slabs.filter((s) => parents.has(s.uid)), kept: slabs.filter((s) => !parents.has(s.uid)) }
 }
 
-// The column and wall ends that need a node: [{ what, x, y, joint }]. joint = the column's own joint at this story.
+// Is (x, y) on a side of one of these elements?
+function onElementSide(x, y, elements) {
+  return elements.some(({ pts }) => pts.some((a, i) => {
+    const b = pts[(i + 1) % pts.length]
+    const dx = b.x - a.x, dy = b.y - a.y
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)))
+    return Math.hypot(x - a.x - t * dx, y - a.y - t * dy) <= MATCH_TOL
+  }))
+}
+
+// The column and wall ends to check: [{ what, x, y, joint, wall }]. joint = the column's own joint at this story.
 function featureEnds(floor, run) {
   const params = run.params || {}
   const skipSections = params.exclude_column_sections ?? ['DriftRecorder']
@@ -108,8 +120,8 @@ function featureEnds(floor, run) {
   }
   for (const g of floor.plan_segments || []) {
     if (g.kind !== 'WALL') continue
-    ends.push({ what: `wall ${g.label ?? g.uid} end 1`, x: g.x1, y: g.y1, joint: null })
-    ends.push({ what: `wall ${g.label ?? g.uid} end 2`, x: g.x2, y: g.y2, joint: null })
+    ends.push({ what: `wall ${g.label ?? g.uid} end 1`, x: g.x1, y: g.y1, joint: null, wall: true })
+    ends.push({ what: `wall ${g.label ?? g.uid} end 2`, x: g.x2, y: g.y2, joint: null, wall: true })
   }
   return ends
 }
@@ -177,12 +189,13 @@ export function checkEtabsModel(floor, run, { newerUpload = null } = {}) {
     joints.add(u.name)
   }
 
-  // every column and wall end on a replaced slab needs a node
+  // every column on a replaced slab needs a node; every wall end a node or an element side
   const nodeAt = jointFinder({ story_elev_z: 0, points: used.map((u) => ({ uid: u.name, x: u.node.x, y: u.node.y, z: 0 })) })
   const reused = new Set(used.filter((u) => u.joint).map((u) => u.name))
   const under = replaced.map((s) => s.pts)
   for (const f of featureEnds(floor, run)) {
     if (!onAnySlab(f.x, f.y, under) || insideOpening(f.x, f.y, openings)) continue
+    if (!nodeAt(f.x, f.y) && f.wall && onElementSide(f.x, f.y, elements)) continue
     if (!nodeAt(f.x, f.y)) problems.push(`The ${f.what} at ${at(f)} has no mesh node: it would not connect to the slab.`)
     else if (f.joint && !reused.has(f.joint.uid)) {
       problems.push(`The ${f.what} at ${at(f)}: its joint ${f.joint.uid} is at another elevation than the story, so the mesh node would not connect to it.`)

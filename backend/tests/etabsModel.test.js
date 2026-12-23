@@ -92,8 +92,14 @@ test('blocked: a column without a node, but not one the run left out', () => {
   expect(blocked((f, r) => { add('COL')(f); r.params.exclude_column_uids = ['C9'] })).toBe('')
 })
 
-test('blocked: a wall end without a node', () => {
-  expect(blocked((f) => { f.plan_segments[0].y2 = 80 })).toMatch(/wall W1 end 2 at \(240, 80\) has no mesh node/)
+test('a wall end without a node passes on an element side and is blocked inside an element', () => {
+  expect(blocked((f) => { f.plan_segments[0].y2 = 80 })).toBe('')                       // on the side x = 240
+  expect(blocked((f) => { Object.assign(f.plan_segments[0], { x1: 200, x2: 200, y2: 80 }) })).toMatch(/wall W1 end 2 at \(200, 80\) has no mesh node/)
+  expect(blocked((f) => { f.plan_segments[0].x2 = 239.98; f.plan_segments[0].y2 = 80 })).toMatch(/wall W1 end 2/)   // 0.02 in off the side
+})
+
+test('a column on an element side without a node is still blocked', () => {
+  expect(blocked((f) => f.plan_columns.push({ uid: 'C9', label: 'C9', section: 'COL', x: 240, y: 80 }))).toMatch(/column C9/)
 })
 
 test('blocked: a column whose joint is at another elevation than the story', () => {
