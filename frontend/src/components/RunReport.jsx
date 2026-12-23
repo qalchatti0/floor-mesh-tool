@@ -9,6 +9,7 @@ import { useState } from 'react'
 import { api } from '../lib/api.js'
 import { clock } from '../lib/columns.js'
 import { mappingText } from '../lib/copyMesh.js'
+import ModelExportButton from './ModelExportButton.jsx'
 
 function Check({ ok, children }) {
   return <li className={ok ? 'pass' : 'fail'}>{ok ? '✓' : '✗'} {children}</li>
@@ -60,6 +61,7 @@ export default function RunReport({ run }) {
       </dl>
       <div className="btnrow">
         <a className="button" href={api.exportUrl(run.id)}>Export ETABS tables (.xlsx)</a>
+        <ModelExportButton key={run.id} run={run} />
         <button onClick={askAI} disabled={explain.busy}>{explain.busy ? 'Asking…' : 'Explain in plain English'}</button>
       </div>
       {explain.text && <p className="ai">{explain.text}<span className="muted small"> — {explain.provider}</span></p>}
