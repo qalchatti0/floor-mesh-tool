@@ -132,24 +132,12 @@ test('blocked: an older floor version, a missing section, a load in another dire
   expect(blocked((f) => { f.shell_loads[0].direction = 'Global-X' })).toMatch(/only Gravity and Z/)
 })
 
-test('an opening area is written only where a slab that stays lies under the hole', () => {
-  const hole = { uid: 'O1', vertices: rect(160, 40, 200, 80) }
-  // the hole is cut in a replaced slab: deleting the parent leaves it, nothing to write
-  const a = sample()
-  a.floor.openings = [hole]
-  a.run.elements = [a.run.elements[0]]
-  a.floor.plan_segments = []
-  a.floor.shells[1].vertices = ['1', '2', '5', '6']      // S2 is now elsewhere (on S1's outline)
-  expect(buildEtabsModel(a.floor, a.run).areas.filter((q) => q.opening)).toEqual([])
-  // the slab under the hole stays in the model: one opening area, counter-clockwise, on new nodes
-  const b = sample()
-  b.floor.openings = [{ uid: 'O1', vertices: rect(160, 40, 200, 80).reverse() }]
-  b.run.elements = [b.run.elements[0]]
-  const m = buildEtabsModel(b.floor, b.run)
-  const open = m.areas.filter((q) => q.opening)
-  expect(open).toHaveLength(1)
-  expect(open[0]).toMatchObject({ id: 'FM9-O1', story: 'L02' })
-  expect(open[0]).not.toHaveProperty('replaces')
-  expect(signed(m, open[0])).toBe(1600)
-  expect(open[0].nodes.every((id) => /^FM9-OP\d$/.test(id))).toBe(true)
+test('no opening area is written: the model already has its opening objects', () => {
+  const { floor, run } = sample()
+  floor.openings = [{ uid: 'O1', vertices: rect(160, 40, 200, 80) }]
+  run.elements = [run.elements[0]]                        // the slab under the hole stays in the model
+  expect(checkEtabsModel({ ...floor, plan_segments: [] }, run)).toEqual([])
+  const m = buildEtabsModel(floor, run)
+  expect(m.areas.map((a) => [a.id, a.opening])).toEqual([['FM9-F1', false]])
+  expect(m.nodes).toHaveLength(4)
 })

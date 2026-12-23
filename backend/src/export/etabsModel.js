@@ -11,8 +11,8 @@
 //             3 nodes for a triangle. "replaces" = the parent slab the element
 //             takes over from: the bridge deletes those, in the copy only. A
 //             slab that no element comes from is not listed and stays.
-//             opening: true areas only where a cut opening lies over a slab that
-//             stays (a slab that is deleted leaves the hole by itself).
+//             No opening areas: the openings are read from the text model of this
+//             same ETABS model, so their objects are already in the copy.
 //   loads     uniform area loads, inherited from the parent slab.
 //   Sections, diaphragms and load patterns already exist in the model: they are
 //   referred to by name, never redefined ("patterns" and "materials" are empty).
@@ -213,13 +213,11 @@ export function buildEtabsModel(floor, run) {
 
   const nodes = new Map()                                        // id -> node of the file
   const idOfUid = new Map()
-  const addNode = (id, x, y, joint) => {
-    nodes.set(id, joint ? { id, x: joint.x, y: joint.y, z: joint.z, existing: joint.uid } : { id, x, y, z })
-    return id
-  }
   for (const u of new Set(elements.flatMap((e) => e.ids))) {
     const { node, joint } = mesh.nodes.get(u)
-    idOfUid.set(u, addNode(`FM${run.id}-P${u}`, node.x, node.y, joint))
+    const id = `FM${run.id}-P${u}`
+    idOfUid.set(u, id)
+    nodes.set(id, joint ? { id, x: joint.x, y: joint.y, z: joint.z, existing: joint.uid } : { id, x: node.x, y: node.y, z })
   }
 
   const areas = []
@@ -228,20 +226,6 @@ export function buildEtabsModel(floor, run) {
     areas.push({ id: e.name, nodes: e.ids.map((u) => idOfUid.get(u)), section: e.element.section, opening: false,
       diaphragm: e.diaphragm || '', story, replaces: e.element.parent_uid })
     for (const l of e.loads) loads.push({ area: e.name, pattern: l.pattern, dir: loadDir(l.direction), v: l.load_ksi })
-  }
-
-  // opening areas: only over a slab that stays in the model
-  const { kept } = split(floor, elements)
-  const findJoint = jointFinder(floor)
-  const nodeAt = jointFinder({ story_elev_z: 0, points: [...nodes.values()].map((n) => ({ uid: n.id, x: n.x, y: n.y, z: 0 })) })
-  let holes = 0
-  let extra = 0
-  for (const o of floor.openings || []) {
-    if (!kept.length || !(areaOnSlab(o.vertices, kept.map((s) => xy(s.pts))) > OVER_AREA)) continue
-    let pts = o.vertices.map(([x, y]) => ({ x, y }))
-    if (shoelaceArea(pts) < 0) pts = pts.reverse()
-    const ids = pts.map((p) => nodeAt(p.x, p.y)?.uid ?? addNode(`FM${run.id}-OP${++extra}`, p.x, p.y, findJoint(p.x, p.y)))
-    areas.push({ id: `FM${run.id}-O${++holes}`, nodes: ids, section: '', opening: true, diaphragm: '', story })
   }
 
   const sections = new Map((floor.slab_props || []).map((s) => [s.section, s]))
