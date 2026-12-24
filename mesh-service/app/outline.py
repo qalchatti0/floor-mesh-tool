@@ -217,8 +217,8 @@ class _Mesh:
 def clear_neighbour(xy, quads, cols, segs, outline, keep_out, p, judge, cur, profile_no_worse, corners=False):
     """Pull the mesh back where an element reaches over the joint onto the slab beside it: the free edge nodes of that element slide along their own slab
     edge or step back from it. A small gap at the joint is the price, never another broken rule; columns and walls stay, and so
-    do slab corners unless corners=True (the last resort).
-    Returns (xy, judgement, nodes moved)."""
+    do slab corners unless corners=True (the last resort). First the move that leaves the least slab open for what it takes off the other slab (always the longest step
+    opened a gap of 200 in on l02); where no such move is left, the one that takes off the most. Returns (xy, judgement, nodes moved)."""
     m = _Mesh(xy, quads, p)
     walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     moved, refused = 0, set()
@@ -230,7 +230,8 @@ def clear_neighbour(xy, quads, cols, segs, outline, keep_out, p, judge, cur, pro
 
     def over(poly):
         return poly.intersection(keep_out).area if poly.intersects(keep_out) else 0.0
-    for _ in range(200):
+    least = True
+    for _ in range(300):
         bad = sorted(((round(over(g), 1), i) for i, g in enumerate(m.polys) if over(g) > 1.0), reverse=True)
         tries = []
         for _, i in bad:
@@ -267,8 +268,9 @@ def clear_neighbour(xy, quads, cols, segs, outline, keep_out, p, judge, cur, pro
                     polys = [m.poly(m.quads[k], mv) for k in els]
                     left = sum(a for a in map(over, polys) if a > 1.0)
                     if left < was - 1.0 and not any(m.overlaps(g, set(els)) for g in polys):
-                        tries.append((round(left - was, 1) if left > 1.0 else -1e9, round(sum(outline.misfit(g) for g in polys) - sum(outline.misfit(m.polys[k]) for k in els), 1), key, mv))
-            if tries:
+                        more = sum(outline.misfit(g) for g in polys) - sum(outline.misfit(m.polys[k]) for k in els)
+                        tries.append((round(more / (was - left), 2), round(left - was, 1), key, mv) if least else (round(left - was, 1) if left > 1.0 else -1e9, round(more, 1), key, mv))
+            if tries and not least:
                 break
         done = False
         for _, _, key, mv in sorted(tries, key=lambda t: t[:3])[:12]:
@@ -281,8 +283,50 @@ def clear_neighbour(xy, quads, cols, segs, outline, keep_out, p, judge, cur, pro
                 break
             refused.add(key)
         if not done and not tries:
-            break
+            if not least or not bad:
+                break
+            least = False
+            refused.clear()
     return m.xy, cur, moved
+
+
+def unbend(xy, quads, cols, segs, outline, p, judge, cur, no_worse):
+    """A line that turns more than 45 deg because the node beside the bend stands on a corner of the slab edge: that node slides along the edge, off the corner. The
+    slab left open at the corner must cost less than the bend in the final pick (tune._broken_cost), and no other rule may be worse. A node on a column or a wall stays.
+    Returns (xy, judgement, bends taken out)."""
+    from .tune import BROKEN_COST, KINK_COST, KINK_HARD_COST, OUTLINE_COST
+    walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
+    edge = ("outline_gap", "outline_over")
+
+    def fold(st):
+        return {**st, "count": st["count"] - sum(st["profile"].get(k, 0) for k in edge), "profile": {k: n for k, n in st["profile"].items() if k not in edge}}
+
+    def price(st):
+        return (OUTLINE_COST * sum(st["profile"].get(k, 0) for k in edge) + (BROKEN_COST + KINK_HARD_COST) * st["m"].get("kinks_all_over_45", 0)
+                + KINK_COST * st["m"].get("kinks_all_over_30", 0))
+    xy, n = dict(xy), 0
+    while cur["m"].get("kinks_all_over_45", 0):
+        m, best = _Mesh(xy, quads, p), None
+        for k in sm.kink_passes(xy, quads, False)[0]:
+            for u in sorted({u for e in k["edges"] for u in e} - {k["node"]}) if abs(k["turn"]) > 45.0 else ():
+                if u not in m.nb or any(math.dist(xy[u], (c["x"], c["y"])) <= ON_EDGE for c in cols) or any(w.distance(Point(xy[u])) <= ON_EDGE for w in walls):
+                    continue
+                els = m.around[u]
+                old = [_shape(m.pts(m.quads[i]), m.limit(m.quads[i])) for i in els]
+                for at in outline.near(xy[u], (2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0)):
+                    if math.dist(at, xy[u]) < 0.5 or any(math.dist(at, xy[v]) < MIN_STEP for v in m.nb[u]) \
+                            or not all(_shape_ok(_shape(m.pts(m.quads[i], {u: at}), m.limit(m.quads[i])), o) for i, o in zip(els, old)):
+                        continue
+                    st = judge({**xy, u: at}, quads)
+                    key = (price(st), round(math.dist(at, xy[u]), 1), u, at)
+                    if st["m"].get("kinks_all_over_45", 0) < cur["m"]["kinks_all_over_45"] and key[0] < price(cur) and no_worse(fold(st), fold(cur)) and (best is None or key < best[0]):
+                        best = key, st
+        if best is None:
+            break
+        (_, _, u, at), cur = best
+        xy[u] = at
+        n += 1
+    return xy, cur, n
 
 
 # ---------------------------------------------------------------- d. nudge, slide

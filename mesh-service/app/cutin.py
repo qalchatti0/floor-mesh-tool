@@ -5,10 +5,13 @@ A hand mesh is laid out on the columns and walls first, one element per bay, and
 every opening is a grid line of its own from one end of the floor to the other, and the columns are matched to those lines. Here:
 
     1. the slab is meshed without the openings (engine.py, tune.py);
-    2. side by side, each opening gets a mesh line on its sides: a line of free nodes close by moves onto the side (MOVE), else the row of elements
+    2. side by side, every opening gets a mesh line on its sides: a line of free nodes close by moves onto the side (MOVE), else the row of elements
        there is split along it, up to the mesh edge both ways;
     3. the elements inside the openings go;
     4. the line steps (post.py) end the new lines at the opening again: nothing beyond it needs them.
+
+All openings are cut before any line is ended, so a line that two of them need is one line from the start. The best mesh without the openings is not always the
+best one with them, and which sides are cut first matters too: tune.py cuts the openings into several meshes and picks afterwards.
 
 Rule M0: no node on a column, a wall end or a slab corner moves; a node on a wall only slides along it.
 """
@@ -20,16 +23,15 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .crossturn import _across, _half, _Net
-from .lineturn import _key, on_lines
+from .lineturn import _key, hard_ends, on_lines
 from .tune import ask
 
 MOVE = 60.0          # in: a mesh line this close to a side of the opening moves onto it
 FAR = 250.0          # in: the same where the side crosses that line, so that the row beside it cannot be split along the side
 BEYOND = 300.0      # in: how far past the corners of the opening a new line stays exactly on the line of its side
-ROUNDS = 3           # times the line steps go round for one opening
+ROUNDS = 3           # times the line steps go round
 BESIDE = 15.0        # in: a mesh edge this far off the corner of an opening takes a new node at the corner
 LANES = 10           # lanes tried per round (the whole floor gets its full share afterwards)
-TOGETHER = 150.0     # in: openings this close share their rows, so they are cut in one go
 CORNER = 45.0        # in: how far a free node may go to stand on a corner of the opening
 OFF = 0.04           # a side drawn this much off square (rise over run) still gets one straight mesh line
 LEAST = 6.0          # in: a side closer than this to the next mesh line is not a line of its own (the smallest node spacing)
@@ -206,16 +208,16 @@ def _drop_lines(xy, quads, keep_pts, segs, judge, cur, no_worse):
             return xy, quads, cur
 
 
-def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True):
+def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True, flip=False):
     """removed = the openings (one polygon each) to cut out of the mesh. edge_moves: as the last way out a plain node of the mesh edge may move onto a
-    side (cheap, but slab at the edge may stay open). Returns (xy, quads)."""
+    side (cheap, but slab at the edge may stay open). flip: the level sides of each opening first, not the upright ones. Returns (xy, quads)."""
     lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     xy, quads = dict(xy), [list(q) for q in quads]
     lay = sorted(removed, key=lambda g: g.bounds)
     keep_pts = list(keep_pts)
     for n, poly in enumerate(lay):
         keep_pts += [q for g in lay[:n][-1:] for q in g.exterior.coords]              # the corners of the openings before it have their nodes
-        for k, c, lo, hi in _sides(poly):
+        for k, c, lo, hi in sorted(_sides(poly), key=lambda s: (-s[0],) + s[1:]) if flip else _sides(poly):
             net, o = _Net(quads), 1 - k
 
             def moved(reach):
@@ -276,51 +278,42 @@ def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True):
     return {u: v for u, v in xy.items() if u in used}, quads
 
 
-def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None):
-    """One opening (or group of neighbours) after the other: cut it in, then end its lines (app/lanes.py, app/crossturn.py, app/lineturn.py).
-    measure(xy, quads, slab, rim, pairs) -> metrics. Returns (xy, quads, slab without the openings)."""
+def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=False):
+    """All openings of the slab: cut them in, then end their lines (app/lanes.py, app/crossturn.py, app/lineturn.py).
+    measure(xy, quads, slab, rim, pairs) -> metrics. flip: see cut. Returns (xy, quads, slab without the openings)."""
     from . import outline, post
+    from .engine import slab_beside
     fixed = _fixed(cols, segs)
-    slab = solid
     fewer = post.for_fewer(post._no_worse)
     # per slab part: rows of elements end where the slab ends, so an opening across a joint is cut on each side of it
     ops = [h for g in ops for s in getattr(solid, "geoms", [solid]) for h in ([g] if s.contains(g) else _parts(g.intersection(s)))]
-    for near in _groups([g for g in sorted(ops, key=lambda g: (g.bounds, g.wkb)) if g.area >= SMALLEST]):
-        if not quads:
-            break
-        hold = fixed + list(outline._Outline(slab).corners)
-        slab = slab.difference(unary_union(near))
-        n1, best = len(quads), None
-        ol = outline._Outline(slab)
-        after = fixed + list(ol.corners)
-        for edge_moves in (True, False):
-            steps = []
-            start = cut(xy, quads, near, hold, segs, steps, edge_moves)
-            if not start[1]:                       # nothing is left of the slab
-                return {}, [], slab
-            if best is not None and start == best[3]:
-                continue
-            got = _settle(start, near, after, segs, p, measure, slab, rim, fewer, ol)
-            key = (_worth(got[2]), len(got[1]))
-            if best is None or key < best[0]:
-                best = (key, got, steps, start)
-        (xy, quads, cur), steps, start = best[1:]
-        if log is not None:
-            log.append(([[round(v) for v in g.bounds] for g in near], n1, len(start[1]), len(quads), cur["profile"], [(s[0], s[1], s[4]) for s in steps]))
+    near = [g for g in sorted(ops, key=lambda g: (g.bounds, g.wkb)) if g.area >= SMALLEST]
+    if not near:
+        return xy, quads, solid
+    hold = fixed + list(outline._Outline(solid).corners)
+    slab = solid.difference(unary_union(near))
+    n1, best = len(quads), None
+    ol = outline._Outline(slab, slab_beside(p))
+    after = fixed + list(ol.corners)
+    for edge_moves in (True, False):
+        steps = []
+        start = cut(xy, quads, near, hold, segs, steps, edge_moves, flip)
+        if not start[1]:                       # nothing is left of the slab
+            return {}, [], slab
+        if best is not None and start == best[3]:
+            continue
+        got = _settle(start, near, after, cols, segs, p, measure, slab, rim, fewer, ol)
+        key = (_worth(got[2]), len(got[1]))
+        if best is None or key < best[0]:
+            best = (key, got, steps, start)
+    (xy, quads, cur), steps, start = best[1:]
+    if log is not None:
+        log.append(([[round(v) for v in g.bounds] for g in near], n1, len(start[1]), len(quads), cur["profile"], [(s[0], s[1], s[4]) for s in steps]))
     return xy, quads, slab
 
 
 def _parts(g):
     return [h for h in getattr(g, "geoms", [g]) if h.geom_type == "Polygon" and h.area > 0]
-
-
-def _groups(ops):
-    """Openings within TOGETHER of each other, one list per group."""
-    out = []
-    for g in ops:
-        hit = [q for q in out if any(g.distance(h) <= TOGETHER for h in q)]
-        out = [q for q in out if q not in hit] + [sorted([h for q in hit for h in q] + [g], key=lambda t: (t.bounds, t.wkb))]
-    return sorted(out, key=lambda q: (q[0].bounds, q[0].wkb))
 
 
 def _worth(st):
@@ -332,8 +325,9 @@ def _worth(st):
     return rules, st["m"]["element_count"] + OUTLINE_COST * edge
 
 
-def _settle(start, near, hold, segs, p, measure, slab, rim, fewer, ol):
-    """The line steps after one opening is cut in. (xy, quads, judgement)."""
+def _settle(start, near, hold, cols, segs, p, measure, slab, rim, fewer, ol):
+    """The line steps after the openings are cut in. Whole lines that merge come first: a line that has ended inside the mesh is no longer part of a whole one.
+    Returns (xy, quads, judgement)."""
     from . import crossturn, lanes, lineturn, post
     clean = not measure(*start, slab, rim, True).get("overlapping_elements", 0)
     for pairs in (False, True):            # elements on top of each other are looked for only when the quick way made some
@@ -343,11 +337,11 @@ def _settle(start, near, hold, segs, p, measure, slab, rim, fewer, ol):
         cur = judge(xy, quads)
         for _ in range(ROUNDS):
             n = len(quads)
+            xy, quads, cur, _, _ = crossturn.merge_rows(xy, quads, hold, segs, p, judge, cur, fewer, ol)
             xy, quads, cur = _drop_lines(xy, quads, hold, segs, judge, cur, fewer)
-            xy, quads, cur, _, _, _ = lanes.run(xy, quads, hold, segs, p, judge, cur, fewer, ol, tries=LANES)
+            xy, quads, cur, _, _, _ = lanes.run(xy, quads, hold, segs, p, judge, cur, fewer, ol, tries=LANES, cols=cols)
             xy, quads, cur, _, _, _ = crossturn.run(xy, quads, hold, segs, p, judge, cur, fewer, ol)
             xy, quads, cur, _, _, _ = lineturn.run(xy, quads, hold, segs, p, judge, cur, fewer)
-            xy, quads, cur, _, _ = crossturn.merge_rows(xy, quads, hold, segs, p, judge, cur, fewer, ol)
             if len(quads) == n:
                 break
         if not clean or not measure(xy, quads, slab, rim, True).get("overlapping_elements", 0):
@@ -476,20 +470,21 @@ def _sides_and_corners(xy, quads, poly, slab, hold, segs, judge, cur, ol):
 
 
 def _fixed(cols, segs):
-    return [(c["x"], c["y"]) for c in cols] + [(g[a], g[b]) for g in segs for a, b in (("x1", "y1"), ("x2", "y2"))]
+    """The points whose nodes hold a mesh line: columns and the corners, tees and free ends of walls and beams."""
+    return [(c["x"], c["y"]) for c in cols] + hard_ends(segs)
 
 
 def solid_floor(floor):
     return {**floor, "openings": []}
 
 
-def finish(floor, p, r):
-    """r = the result for the solid floor (made with keep_target). The same kind of result with floor["openings"] cut out."""
+def finish(floor, p, r, grid=False, flip=False):
+    """r = the result for the solid floor (made with keep_target). The same kind of result with floor["openings"] cut out. grid: they are cut into the grid that
+    mesh was made from (r["plain"], before its lines were ended), not into the finished mesh. flip: see cut."""
     from shapely import from_wkb
     from shapely.prepared import prep
     from . import outline, post
-    from .engine import _parent_of, _rejected, _suggest_exclusions, measure_mesh
-    from .tune import broken_count
+    from .engine import _parent_of, _rejected, _suggest_exclusions, measure_mesh, slab_beside
     from .openings import opening_polys, pieces
     from .shape_metrics import Kept
     if r["status"] != "SUCCEEDED":
@@ -524,7 +519,11 @@ def finish(floor, p, r):
     xy = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
     quads = [list(e["nodes"]) for e in r["elements"]]
     first, log = {n["local_uid"] for n in r["nodes"] if n["is_original"]}, []
-    xy, quads, slab = run(xy, quads, solid, ops, cols, segs, p, measure, rim, log)
+    if grid:
+        at = [xy[u] for u in first]
+        xy, quads = r["plain"]
+        first = {u for u, q in xy.items() if any(math.dist(q, h) <= 0.01 for h in at)}
+    xy, quads, slab = run(xy, quads, solid, ops, cols, segs, p, measure, rim, log, flip)
     goal = goal_of(slab)
     if not quads or goal.area < SMALLEST:
         return _rejected("the openings take away the whole slab: untick some of them")
@@ -533,20 +532,21 @@ def finish(floor, p, r):
 
     judge = post.judge_of(lambda x, q, t, c, stop=None: measure(x, q, slab, c, stop=stop), p, goal, rim)
     if p.post_passes:
-        a, b, o2, _, _ = post._lines_and_edge(xy, quads, original, p, judge, judge(xy, quads), post.Geo(cols, segs, goal), slab, goal, cols, segs, rim, False)
+        a, b, o2, _, _ = post._lines_and_edge(xy, quads, original, p, judge, judge(xy, quads), post.Geo(cols, segs, goal), slab, goal, cols, segs, rim, False,
+                                               lambda x, q, t, c, pairs: measure(x, q, slab, c, pairs))
         if measure(a, b, slab, rim, True).get("overlapping_elements", 0) <= measure(xy, quads, slab, rim, True).get("overlapping_elements", 0):
             xy, quads, original = a, b, o2
-        ol, st = outline._Outline(slab), judge(xy, quads)
+        ol, st = outline._Outline(slab, slab_beside(p)), judge(xy, quads)
         for poly in sorted(ops, key=lambda g: (g.bounds, g.wkb)):          # again, now that the mesh edge has settled
             xy, quads, st = _sides_and_corners(xy, quads, poly, slab, hold, segs, judge, st, ol)
     xy, quads, ids = post.compact(xy, quads)
     original = {ids[u] for u in original if u in ids}
+    n_pre = len(warnings)                                 # what comes after this is measured again when the slabs of a floor are joined
     state, said = opening_report(floor, ops, solid, xy, quads, cols)
     warnings += said
     if p.opening_growth:
         warnings.append({"kind": "OPENING", "uid": "opening tolerance", "reason": "the % tolerance counts only for holes between slab objects, not for the openings of the text model"})
     parents = [_parent_of(shells, Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4)) for q in quads]
-    n_pre = len(warnings)
     ms = measure_mesh(xy, quads, slab, cols, segs, p, warnings, area_domain=goal, parents=parents, original=original, rim_cores=rim)
     out = dict(r)
     out.update(nodes=ms["nodes"], metrics=ms["metrics"], validation_warnings=warnings, suggested_column_exclusions=_suggest_exclusions(floor, p, slab),
@@ -554,19 +554,21 @@ def finish(floor, p, r):
                           "min_angle": pe["min_angle"], "aspect": pe["aspect"]} for i, (q, pa, pe) in enumerate(zip(quads, parents, ms["per_element"]))],
                openings={**state, "elements_solid": len(r["elements"]),
                          "steps": [{"at": l[0], "elements": l[3] - l[1]} for l in log]})
-    # what the solid mesh reports about itself is no longer true
-    solid_only = ("post", "grid", "grid_lines")
-    out["solid"] = {k: out.pop(k) for k in solid_only if k in out}
+    solid_apart(out)
     if out.get("slabs"):
         mid = [Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4) for q in quads]
         areas = {tuple(round(v, 1) for v in g.bounds): prep(g.buffer(1.0)) for g in getattr(solid, "geoms", [solid])}
         out["slabs"] = [{**r0, "elements": sum(areas[tuple(r0["bounds"])].contains(m) for m in mid)} if tuple(r0["bounds"]) in areas else r0 for r0 in out["slabs"]]
-    if out.get("tuning"):
-        out["tuning"] = {**out["tuning"], "passed_all_rules": broken_count(out["metrics"], p) == 0}
     out["target"] = {"wkb": goal.wkb, "slab": slab.wkb, "warnings": n_pre}
+    out.pop("plain", None)
     if not p.keep_target:
         out.pop("target")
     return out
+
+
+def solid_apart(out):
+    """What the solid mesh reports about itself is no longer true of the mesh with the openings: it goes into out["solid"]."""
+    out["solid"] = {k: out.pop(k) for k in ("post", "grid", "grid_lines") if k in out}
 
 
 def opening_report(floor, ops, solid, xy, quads, cols):

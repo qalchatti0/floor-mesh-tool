@@ -8,7 +8,8 @@ import { insertFloor, getFloorJson } from '../src/models/floorModel.js'
 import { parseEtabsText } from '../src/parser/etabsText.js'
 import { readAccessTables } from '../src/parser/accessReader.js'
 import { buildFloors } from '../src/parser/buildFloors.js'
-import { areaOnSlab, entryForFloor, matchOpenings, polygonArea, sameOutline, wallCores, DEFAULT_ON_MIN_AREA } from '../src/services/openingList.js'
+import { areaOnSlab, entryForFloor, matchOpenings, polygonArea, sameOutline, wallCores, sidesOf,
+  CORE_COUNT_MIN_AREA, DEFAULT_ON_MIN_AREA, DEFAULT_ON_MIN_RATIO } from '../src/services/openingList.js'
 import { withTransaction } from '../src/db.js'
 import { client, fake, floorJson } from './mapHelpers.js'
 
@@ -72,9 +73,9 @@ describe('which openings belong to a floor', () => {
     const entry = parseEtabsText(MODEL).stories.P02
     const out = entryForFloor(entry, floorJson('P02'))
     expect(out.openings.map((o) => [o.uid, o.area, o.default_on])).toEqual([['A1', 10000, false], ['A2', 1600, false]])
-    expect(DEFAULT_ON_MIN_AREA).toBe(20000)
+    expect([DEFAULT_ON_MIN_AREA, DEFAULT_ON_MIN_RATIO, CORE_COUNT_MIN_AREA]).toEqual([25000, 2, 20000])
     const at = (w) => entryForFloor({ openings: [{ uid: 'L', vertices: rect(100, 100, w, 100) }], unread: [] }, floorJson('P02')).openings[0].default_on
-    expect([at(199), at(200)]).toEqual([false, true])
+    expect([at(249), at(250)]).toEqual([false, true])
     expect(out.not_used.map((r) => r.uid)).toEqual(['A9', 'A3', 'A4'])
     expect(out.not_used[1].reason).toBe('only 25 % of it lies on the slab of this level')
     expect(out.not_used[2].reason).toBe('no slab of this level under it')
@@ -91,12 +92,15 @@ describe('which openings belong to a floor', () => {
     }
     expect(wallCores(walls)).toEqual([[[200, 200], [800, 200], [800, 600], [200, 600]]])
     const ticks = (...v) => entryForFloor({ openings: v.map((r, i) => ({ uid: `o${i}`, vertices: r })), unread: [] }, floor).openings.map((o) => [o.default_on, !!o.in_open_core])
-    const out = rect(1300, 200, 200, 300)
-    expect(ticks(rect(250, 250, 200, 300), out)).toEqual([[true, false], [true, false]])                                   // 60,000 of 240,000 sq in: a quarter
-    expect(ticks(rect(250, 250, 200, 300), rect(550, 250, 200, 300), out)).toEqual([[false, true], [false, true], [true, false]])   // half of it
-    expect(ticks(rect(250, 250, 266, 300))).toEqual([[true, false]])                                                       // 79,800: just under a third
-    expect(ticks(rect(250, 250, 267, 300))).toEqual([[false, true]])                                                       // 80,100: just over
+    const out = rect(1300, 200, 200, 400)
+    expect(ticks(rect(250, 220, 400, 150), out)).toEqual([[true, false], [true, false]])                                   // 60,000 of 240,000 sq in: a quarter
+    expect(ticks(rect(250, 220, 400, 150), rect(250, 400, 400, 150), out)).toEqual([[false, true], [false, true], [true, false]])   // half of it
+    expect(ticks(rect(250, 250, 532, 150))).toEqual([[true, false]])                                                       // 79,800: just under a third
+    expect(ticks(rect(250, 250, 534, 150))).toEqual([[false, true]])                                                       // 80,100: just over
     expect(entryForFloor({ openings: [{ uid: 'o', vertices: out }], unread: [] }, { ...floor, plan_segments: undefined }).openings[0].default_on).toBe(true)
+    // 21,000 sq in does not start ticked itself, but still counts towards the open share: 60,000 + 21,000 is over a third
+    expect(ticks(rect(250, 400, 210, 100))).toEqual([[false, false]])
+    expect(ticks(rect(250, 220, 400, 150), rect(250, 400, 210, 100))).toEqual([[false, true], [false, true]])
   })
   test('two walls in an L are no core, and a long outer wall beside a core does not hide it', () => {
     const wall = (x1, y1, x2, y2) => ({ kind: 'WALL', x1, y1, x2, y2 })
@@ -111,10 +115,36 @@ describe('which openings belong to a floor', () => {
   })
   test('an opening with a column in it starts unticked and names the column; a drift recorder is no column', () => {
     const f = { ...floorJson('P02'), plan_columns: [{ uid: '7', label: 'C226', section: 'COL', x: 600, y: 400 }, { uid: '8', label: 'D1', section: 'DriftRecorder', x: 200, y: 200 }] }
-    const vertices = [[500, 300], [700, 300], [700, 500], [500, 500]], free = [[100, 100], [300, 100], [300, 300], [100, 300]]
+    const vertices = rect(500, 300, 400, 200), free = rect(100, 100, 200, 400)
     const [a, b] = entryForFloor({ openings: [{ uid: 'A134', vertices }, { uid: 'A1', vertices: free }], unread: [] }, f).openings
     expect([a.default_on, a.columns_inside]).toEqual([false, ['C226']])
     expect([b.default_on, b.columns_inside]).toEqual([true, undefined])
+  })
+  const ticked = (vertices) => entryForFloor({ openings: [{ uid: 'o', vertices }], unread: [] }, floorJson('P02')).openings[0].default_on
+  test('a long opening below 25,000 sq in starts unticked', () => {
+    const v = rect(100, 100, 224, 91.6875)                           // 20,538 sq in, 2.44 times as long as wide
+    expect(Math.round(polygonArea(v))).toBe(20538)
+    expect(ticked(v)).toBe(false)
+  })
+  test('25,000 sq in at exactly twice as long as wide starts ticked, 24,999 does not', () => {
+    const v = [[300, 300], [350, 400], [550, 300], [500, 200]]       // turned, on whole numbers: 25,000 sq in, 2 to 1
+    expect(polygonArea(v)).toBe(25000)
+    expect(sidesOf(v)[0] / sidesOf(v)[1]).toBeCloseTo(2, 9)
+    expect(ticked(v)).toBe(true)
+    const w = Math.sqrt(24999 / 2)
+    expect(ticked(rect(100, 100, 2 * w, w))).toBe(false)
+  })
+  test('a large opening less than twice as long as wide starts unticked', () => {
+    const w = Math.sqrt(60000 / 1.9)
+    expect(ticked(rect(100, 100, 1.9 * w, w))).toBe(false)
+  })
+  test('a rotated opening gets the same answer as a straight one', () => {
+    const turn = (v) => { const c = Math.cos(Math.PI / 6), s = Math.sin(Math.PI / 6); return v.map(([x, y]) => [200 + c * x - s * y, 200 + s * x + c * y]) }
+    for (const [ratio, on] of [[2.5, true], [1.9, false]]) {
+      const w = Math.sqrt(60000 / ratio), v = rect(0, 0, ratio * w, w)
+      expect([ticked(v.map(([x, y]) => [x + 100, y + 100])), ticked(turn(v))]).toEqual([on, on])
+      expect(sidesOf(turn(v))[0]).toBeCloseTo(ratio * w, 6)
+    }
   })
   test('the same outline from any corner, either way round, within 1 in', () => {
     const a = rect(0, 0, 50, 80)

@@ -14,6 +14,7 @@ comes from one ruler. Inputs are plain data: xy = {node id: (x, y)}, quads = [[i
 from __future__ import annotations
 
 import collections
+import functools
 import math
 
 import numpy as np
@@ -83,6 +84,36 @@ def _turn_deg(vin, vout):
     return math.degrees(math.atan2(vin[0] * vout[1] - vin[1] * vout[0], vin[0] * vout[0] + vin[1] * vout[1]))
 
 
+@functools.lru_cache(maxsize=50000)
+def _pairs_at(arms):
+    """The lines through one node. arms = ((dx, dy, on the mesh edge), ...), its edges. Returns [(arm, arm, turn in deg, kind)]; kind None = a slab corner.
+    A trial move changes a few nodes, so nearly every node is looked up, not worked out again."""
+    prs = []
+    if len(arms) == 4 and not any(a[2] for a in arms):
+        ang = sorted(range(4), key=lambda i: math.atan2(arms[i][1], arms[i][0]))
+        prs += [(ang[0], ang[2]), (ang[1], ang[3])]
+    else:
+        pool = list(range(len(arms)))
+        while len(pool) >= 2:
+            best = None
+            for i in range(len(pool)):
+                for j in range(i + 1, len(pool)):
+                    va, vb = arms[pool[i]], arms[pool[j]]
+                    c = (va[0] * vb[0] + va[1] * vb[1]) / (math.hypot(va[0], va[1]) * math.hypot(vb[0], vb[1]) + 1e-12)
+                    if best is None or c < best[0]:
+                        best = (c, i, j)
+            _, i, j = best
+            prs.append((pool[i], pool[j]))
+            pool = [p for q, p in enumerate(pool) if q not in (i, j)]
+    out = []
+    for i, j in prs:
+        va, vb = arms[i], arms[j]
+        t = _turn_deg((-va[0], -va[1]), vb)
+        both_b = va[2] and vb[2]
+        out.append((i, j, t, None if both_b and abs(t) >= CORNER_TURN else "outline" if both_b else "T" if len(arms) == 3 else "interior"))
+    return tuple(out)
+
+
 def kink_passes(xy, quads, zigzags=True):
     """
     All-node kinks (ported from the study ruler demo_lib.kink_passes). Returns (passes, corners, zigzags).
@@ -103,43 +134,22 @@ def kink_passes(xy, quads, zigzags=True):
         inc[k[0]].append(k)
         inc[k[1]].append(k)
 
-    def vec(n, k):
-        o = k[1] if k[0] == n else k[0]
-        return (xy[o][0] - xy[n][0], xy[o][1] - xy[n][1])
-
     passes = []
     corners = []
     for n in inc:
         es = inc[n]
         if len(es) < 2:
             continue
-        prs = []
-        nb = sum(1 for k in es if edge_n[k] == 1)
-        if len(es) == 4 and nb == 0:
-            ang = sorted(es, key=lambda k: math.atan2(vec(n, k)[1], vec(n, k)[0]))
-            prs += [(ang[0], ang[2]), (ang[1], ang[3])]
-        else:
-            pool = list(es)
-            while len(pool) >= 2:
-                best = None
-                for i in range(len(pool)):
-                    for j in range(i + 1, len(pool)):
-                        va, vb = vec(n, pool[i]), vec(n, pool[j])
-                        c = (va[0] * vb[0] + va[1] * vb[1]) / (math.hypot(*va) * math.hypot(*vb) + 1e-12)
-                        if best is None or c < best[0]:
-                            best = (c, i, j)
-                _, i, j = best
-                prs.append((pool[i], pool[j]))
-                pool = [p for q, p in enumerate(pool) if q not in (i, j)]
-        for ka, kb in prs:
-            va, vb = vec(n, ka), vec(n, kb)
-            t = _turn_deg((-va[0], -va[1]), vb)
-            both_b = edge_n[ka] == 1 and edge_n[kb] == 1
-            kd = "outline" if both_b else ("T" if len(es) == 3 else "interior")
-            if both_b and abs(t) >= CORNER_TURN:
+        x, y = xy[n]
+        arms = []
+        for k in es:
+            ox, oy = xy[k[1] if k[0] == n else k[0]]
+            arms.append((ox - x, oy - y, edge_n[k] == 1))
+        for i, j, t, kind in _pairs_at(tuple(arms)):
+            if kind is None:
                 corners.append(n)
-                continue
-            passes.append({"node": n, "turn": t, "kind": kd, "edges": (ka, kb)})
+            else:
+                passes.append({"node": n, "turn": t, "kind": kind, "edges": (es[i], es[j])})
     if not zigzags:
         return passes, corners, []
     # chains -> zig-zags
@@ -370,6 +380,9 @@ def cells_of(xy, quads):
 
 
 _slab_edges = Kept(lambda slab: (slab.buffer(-OUTLINE_BUF), slab.buffer(OUTLINE_BUF)))
+OPEN_MIN = 144.0         # sq in: a hole of this size or more is an opening
+OPEN_GAP_MIN = 100.0     # sq in: a smaller piece without mesh beside an opening is not counted
+_holes = Kept(lambda slab: shapely.union_all([Polygon(r).buffer(1.0) for g in getattr(slab, "geoms", [slab]) for r in getattr(g, "interiors", ()) if Polygon(r).area >= OPEN_MIN]))
 _widths = {}          # inscribed width by piece: the pieces away from a trial move stay the same
 WIDTHS_MAX = 20000
 
@@ -384,6 +397,20 @@ def _width(pc):
     return w
 
 
+def _together(polys):
+    """The union of the elements. Elements that share their sides and do not overlap need no general union (15 times slower): the result is taken when it is
+    sound and as large as the elements together."""
+    if not len(polys):
+        return Polygon()
+    try:
+        got = shapely.coverage_union_all(polys)
+        if got.is_valid and abs(got.area - float(shapely.area(polys).sum())) <= 1e-3:
+            return got
+    except shapely.GEOSException:
+        pass
+    return shapely.union_all(polys)
+
+
 def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
     """
     Slab not meshed and mesh off the slab, as areas (never netted against each other) and the widest piece.
@@ -393,6 +420,7 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
     rim_cores (grid-bend-1.8) = shapely geometry of the wall cores: a piece of unmeshed slab that is at most
     RIM_MAX_WIDTH (44 in) wide and lies at least 90 % inside a core is the rim between an opening and the core walls -
     it is not a gap and is left out of the gap numbers. A wider piece in a core is a real gap.
+    open_gap = the part of gap_area that touches an opening: slab that lost its mesh because no element reaches the side of the opening.
     Also returns mesh (the union of the elements) for the other measures. cells = cells_of(xy, quads) when the caller has them.
     """
     polys = np.array(cells_of(xy, quads) if cells is None else cells)
@@ -400,7 +428,7 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
     if odd.any():
         polys[odd] = shapely.buffer(polys[odd], 0)
     polys = polys[shapely.area(polys) > 0]
-    mesh = shapely.union_all(polys) if len(polys) else Polygon()
+    mesh = _together(polys)
     inner, outer = _slab_edges(slab)
     gap = inner.difference(mesh.buffer(OUTLINE_BUF))
     over = mesh.buffer(-OUTLINE_BUF).difference(outer)
@@ -416,16 +444,18 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
                 skipped += pc.area
                 continue
             c = pc.representative_point()
-            out.append({"area": pc.area, "width": w, "x": c.x, "y": c.y})
+            out.append({"area": pc.area, "width": w, "x": c.x, "y": c.y, "piece": pc})
         out.sort(key=lambda d: -d["area"])
         return out, skipped
 
     gaps, _ = pieces(gap, rim_cores)
+    holes = _holes(slab)
     overs, _ = pieces(over)
     gap_area = sum(d["area"] for d in gaps)
     over_area = sum(d["area"] for d in overs)
     return {"slab_area": slab.area, "gap_area": gap_area, "overhang_area": over_area,
             "mismatch": (gap_area + over_area) / slab.area if slab.area > 0 else 0.0,
+            "open_gap": sum(d["area"] for d in gaps if d["area"] >= OPEN_GAP_MIN and not holes.is_empty and d["piece"].intersects(holes)),
             "gaps": gaps, "overhangs": overs, "mesh": mesh}
 
 

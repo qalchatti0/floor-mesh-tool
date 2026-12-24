@@ -11,7 +11,9 @@ rows, but every line still runs on and picks up a column somewhere, so no line l
 
 At an end inside the mesh the three rows close in the first bay (four elements around two new nodes, or two where its corners allow it); at the mesh edge
 nothing is left over. The nodes around settle, then the
-judge of the final passes decides. Three rows never become one at the price of a new visible bend: straight lines come before fewer elements.
+judge of the final passes decides. Three rows never become one at the price of a new visible bend for fewer elements alone: straight lines come first. One element per bay comes before
+both, so a bend may be paid for (lineturn.pays) when a column bay that was split becomes one element. Which of two lanes goes first decides what is left to
+join after it: see _better and post._join_lines.
 Rule M0: no column, wall end or slab corner is moved or removed, and no line along a wall. Fixed order: the same mesh gives the same answer.
 """
 from __future__ import annotations
@@ -19,10 +21,11 @@ from __future__ import annotations
 import itertools
 import math
 
-from .crossturn import _across, _ccw, _narrowest, _Net, _settle
-from .lineturn import _key, on_lines
+from .crossturn import RINGS, _across, _ccw, _narrowest, _Net, _settle, again
+from .lineturn import BEND_COST, _key, new_bends, on_walls, pays
 from .outline import _shape, _shape_ok
 from .tune import ask
+from . import shape_metrics as sm
 
 MAX_LANES = 40
 TRIES = 30           # lanes judged per round, the largest saving first
@@ -118,10 +121,18 @@ def _path(xy, opts, at):
     return min(best)[1]
 
 
-def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=None, tries=TRIES):
-    """Returns (xy, quads, judgement, lanes joined, {node gone: node it became}, ids of the nodes where two lines end)."""
+def _better(new, old):
+    """Is this lane better than one that may save more? Lanes are (elements saved, new bends where a line goes on, split bays left, ...). One element per bay comes
+    first, then straight lines: it leaves no more bays split and bends less, and each bend of the other one buys no more than BEND_COST elements."""
+    return new[2] <= old[2] and new[1] < old[1] and old[0] - new[0] <= BEND_COST * (old[1] - new[1])
+
+
+def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=None, tries=TRIES, cols=(), passed=None):
+    """cols = the columns, to see which bays are one element (without them a new bend is never accepted). The lane that saves most goes first. passed = a list: then a
+    straighter lane goes before it when it is the better one (_better), and the lanes passed over that way are put on the list. If it stays empty, both ways give the same mesh.
+    Returns (xy, quads, judgement, lanes joined, {node gone: node it became}, ids of the nodes where two lines end)."""
     xy, quads, became, at_end = dict(xy), [list(q) for q in quads], {}, set()
-    on = on_lines(xy, segs)
+    on = on_walls(xy, segs)
     point = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
     held = point | {u for u in xy if on[u]}
     wide, refused, done_n = _narrowest(xy, quads), set(), 0
@@ -134,6 +145,10 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
     def note(*what):
         if log is not None:
             log.append(what)
+
+    def worth_a_bend(pts, els):
+        return bool(cols) and sm.split_bays(pts, els, cols)[0] < sm.split_bays(xy, quads, cols)[0] and pays(len(quads) - len(els), pts, els, xy, quads)
+
     while done_n < MAX_LANES:
         net = _Net(quads)
         rim, fixed = net.rim, held | net.rim
@@ -164,15 +179,16 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                         if save > 0:
                             cands.append((-save, tuple(stations[a:b + 1]), a > 0 and stations[a - 1], b < n - 1 and stations[b + 1], cells[max(0, a - 1):b + 1], opts[a:b + 1]))
                 k = j + 1
-        done, tried = False, 0
+        best, tried = None, 0
         for neg, sts, before, after, cells, opts in sorted(cands, key=lambda c: c[:2]):
             sig = (sts, before, after)
             if sig in refused:
                 continue
             tried += 1
-            if tried > tries:
+            if tried > tries or best is not None and best[0] + neg > BEND_COST * best[1]:          # this one and all after it save too little
                 break
-            refused.add(sig)
+            if best is None:
+                refused.add(sig)
             pick = [opts[i][k] for i, k in enumerate(_path(xy, opts, where))]
             to, pts = {}, dict(xy)
             crossed = False
@@ -214,7 +230,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                 if len(rest) + len(new) >= len(quads):
                     continue
                 ways.append((sum(_shape([pts[u] for u in q], 1e9)[1] ** 2 for q in new), ks, new))
-            why = None
+            why, got = None, None
             for _, _, new in sorted(ways, key=lambda w: w[:2])[:3]:
                 els = rest + new
                 used = {u for q in els for u in q}
@@ -222,26 +238,43 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                        for q in new for k in range(4)):
                     why = "side too long between fixed nodes"
                     continue
-                P = _settle({u: v for u, v in pts.items() if u in used}, els, {u for q in new for u in q}, held if outline is not None else fixed,
-                            min(p.max_side, p.edge_max_side), outline, wide)
-                if not all(_shape_ok(_shape([P[u] for u in q], p.max_side)) for q in new):
-                    why = "a bad corner"
-                    continue
-                if _narrowest(P, els) < wide - 0.5:
-                    why = "too thin"
-                    continue
-                st = ask(judge, P, els, cur)
-                bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
-                if no_worse(st, cur) and bends <= 0:
-                    became = {**{u: to.get(v, v) for u, v in became.items()}, **{u: v for u, v in to.items() if u != v}}
-                    at_end = ({to.get(u, u) for u in at_end} | {u for s in (before, after) if s for u in s[1:3]}) & used
-                    xy, quads, cur, done = P, els, st, True
-                    done_n += 1
+                for rings in range(RINGS, -1, -1):          # refused by the judge: perhaps once more with fewer nodes moving
+                    P = _settle({u: v for u, v in pts.items() if u in used}, els, {u for q in new for u in q}, held if outline is not None else fixed,
+                                min(p.max_side, p.edge_max_side), outline, wide, rings)
+                    if not all(_shape_ok(_shape([P[u] for u in q], p.max_side)) for q in new):
+                        why = "a bad corner"
+                        break
+                    if _narrowest(P, els) < wide - 0.5:
+                        why = "too thin"
+                        break
+                    st = ask(judge, P, els, cur)
+                    bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
+                    why = f"judge {','.join(k for k, v in st['profile'].items() if v > cur['profile'].get(k, 0))} bends {bends}"
+                    if no_worse(st, cur):
+                        if bends <= 0 or worth_a_bend(P, els):
+                            got = (len(quads) - len(els), max(0, new_bends(P, els, xy, quads)) if bends > 0 else 0, sm.split_bays(P, els, cols)[0] if cols else 0,
+                                   sig, (P, els, st, to, used, before, after))
+                        break
+                    if not again(st, cur):
+                        break
+                if got:
                     break
-                why = f"judge {','.join(k for k, v in st['profile'].items() if v > cur['profile'].get(k, 0))} bends {bends}"
-            if done:
+            if got is None:
+                note(-neg, why, [tuple(round(v) for v in xy[u]) for u in sts[0]], len(sts))
+            elif best is None:
+                best = got
+            elif _better(got, best):
+                passed.append(best[:3])
+                refused.discard(best[3])          # it may still go later
+                refused.add(sig)
+                best = got
+            if best is not None and (passed is None or not best[1]):
                 break
-            note(-neg, why, [tuple(round(v) for v in xy[u]) for u in sts[0]], len(sts))
-        if not done:
+        if best is None:
             break
+        P, els, st, to, used, before, after = best[4]
+        became = {**{u: to.get(v, v) for u, v in became.items()}, **{u: v for u, v in to.items() if u != v}}
+        at_end = ({to.get(u, u) for u in at_end} | {u for s in (before, after) if s for u in s[1:3]}) & used
+        xy, quads, cur = P, els, st
+        done_n += 1
     return xy, quads, cur, done_n, became, at_end

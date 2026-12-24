@@ -8,9 +8,13 @@
 // Pure functions: floor JSON in, plain objects out.
 // ---------------------------------------------------------------------------
 
-// Openings from this size (sq in) are ticked at first. Smaller ones start unticked:
-// the hand meshes leave small openings solid.
-export const DEFAULT_ON_MIN_AREA = 20000
+// An opening starts ticked when it is this large (sq in) and at least this many times as long as it is wide. The hand
+// meshes leave most smaller and near-square ones solid: just around the old limit of 20,000 sq in (18,000 to 21,200)
+// it was 13 of 16. On the 12 floors no opening at least twice as long as wide lies between 20,540 and 32,600 sq in,
+// so this limit is not on a sharp edge.
+export const DEFAULT_ON_MIN_AREA = 25000
+export const DEFAULT_ON_MIN_RATIO = 2
+export const CORE_COUNT_MIN_AREA = 20000   // openings from this size (sq in) count towards the open share of a wall core
 // A wall core more than this share open starts unticked: what is left of its slab is strips between the shafts, too
 // narrow for an element each. The hand meshes leave such a core solid. The user can still tick the openings.
 export const CORE_OPEN_MAX = 1 / 3
@@ -121,6 +125,27 @@ function hull(points) {
 
 const lengthOf = ([a, b]) => Math.hypot(b[0] - a[0], b[1] - a[1])
 
+// [length, width] of the smallest rectangle around an opening, at any angle. One of its sides lies along a hull edge.
+export function sidesOf(vertices) {
+  const h = hull(vertices)
+  let best = [0, 0]
+  let area = Infinity
+  for (const [a, b] of edgesOf(h)) {
+    const n = lengthOf([a, b])
+    if (n === 0) continue
+    const ux = (b[0] - a[0]) / n, uy = (b[1] - a[1]) / n
+    const along = h.map((p) => p[0] * ux + p[1] * uy), across = h.map((p) => p[1] * ux - p[0] * uy)
+    const l = Math.max(...along) - Math.min(...along), w = Math.max(...across) - Math.min(...across)
+    if (l * w < area) { area = l * w; best = [Math.max(l, w), Math.min(l, w)] }
+  }
+  return best
+}
+
+const startsTicked = (vertices) => {
+  const [length, width] = sidesOf(vertices)
+  return polygonArea(vertices) >= DEFAULT_ON_MIN_AREA && length >= DEFAULT_ON_MIN_RATIO * width * (1 - 1e-6)
+}
+
 // The part of an outline (0-1) that lies within 12 in of a line.
 function closedShare(outline, lines) {
   let on = 0, all = 0
@@ -191,9 +216,9 @@ function centroid(v) {
   return [x / (3 * a), y / (3 * a)]
 }
 
-// The openings (uids) of the cores that are mostly open. Only openings of the default size count.
+// The openings (uids) of the cores that are mostly open. Only openings of CORE_COUNT_MIN_AREA or more count.
 function inOpenCores(openings, segments) {
-  const large = openings.filter((o) => polygonArea(o.vertices) >= DEFAULT_ON_MIN_AREA)
+  const large = openings.filter((o) => polygonArea(o.vertices) >= CORE_COUNT_MIN_AREA)
   const out = new Set()
   if (!large.length) return out
   for (const h of wallCores(segments)) {
@@ -221,7 +246,7 @@ export function entryForFloor(entry, floor) {
       not_used.push({ uid: o.uid, reason: share < 0.005 ? 'no slab of this level under it' : `only ${Math.round(share * 100)} % of it lies on the slab of this level` })
       continue
     }
-    openings.push({ uid: o.uid, vertices: o.vertices, area: Math.round(own), on_slab: Math.round(share * 1000) / 1000, default_on: own >= DEFAULT_ON_MIN_AREA })
+    openings.push({ uid: o.uid, vertices: o.vertices, area: Math.round(own), on_slab: Math.round(share * 1000) / 1000, default_on: startsTicked(o.vertices) })
   }
   const core = inOpenCores(openings, floor.plan_segments || [])
   for (const o of openings) {

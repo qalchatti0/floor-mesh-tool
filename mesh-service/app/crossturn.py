@@ -21,12 +21,13 @@ import collections
 import itertools
 import math
 
-from .lineturn import BEND, BEND_COST, _edges, _key, on_lines
+from .lineturn import BEND, BEND_COST, _edges, _key, on_lines, on_walls, pays
 from .outline import _shape, _shape_ok
 from .tune import ask
 
 MAX_TURNS = 60
 RINGS = 2           # elements around the turn whose nodes settle
+AGAIN = {"kinks45", "outline_gap", "outline_over"}          # the rules for which a second try with fewer nodes moving can help, see again()
 SHIFT = 4           # rows: how far apart the two halves of a shifted row may be (see _shifted_rows)
 SHIFT_TRIES = 25    # shifted rows judged per round, the largest saving first
 STEPS = (40.0, 20.0, 10.0, 5.0)          # in: how far a free node may go in one step while it settles
@@ -164,7 +165,14 @@ def _narrowest(xy, quads):
     return min(strip_widths(xy, quads), default=0.0)
 
 
-def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
+def again(st, cur):
+    """A move was refused. Is another try with fewer nodes moving worth it? Only when a single rule is worse and the nodes around the move decide it. Where a
+    move breaks two rules, or takes the line away from a column or a wall, no other place of these nodes helps (0 of about 1,000 tries on 7 floors)."""
+    worse = {k for k, n in st["profile"].items() if n > cur["profile"].get(k, 0)}
+    return len(worse) == 1 and worse <= AGAIN
+
+
+def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0, rings=RINGS):
     """The free nodes of the new elements and of the elements around them move, a step at a time, to where the corners are nearest 90 deg, the lines
     straightest and no side is over the limit. Nodes in `held` stay; a node on the mesh edge slides along the slab edge when the outline is given (it never
     leaves it), else it stays. wide = no element should get narrower than this (see _narrowest). Returns the new points."""
@@ -173,7 +181,7 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
         for u in q:
             inc[u].append(q)
     zone = set(hot)
-    for _ in range(RINGS):
+    for _ in range(rings):
         zone = zone | {v for u in zone for q in inc[u] for v in q}
     net = _Net([q for q in quads if any(u in zone for u in q)])
     rim = {u for u in zone if inc[u] and u in net.rim}
@@ -431,7 +439,7 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
     from .post import _chords
     xy, quads, became = dict(xy), [list(q) for q in quads], {}
     rows, refused, wide = 0, set(), _narrowest(xy, quads)
-    on = on_lines(xy, segs)
+    on = on_walls(xy, segs)
     point = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
     held = point | {u for u in xy if on[u]}
 
@@ -494,9 +502,13 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
                     break
             if why is None:
                 used = {u for q in new for u in q}
-                pts = _settle({u: v for u, v in pts.items() if u in used}, new, set(to.values()) & used, held if outline is not None else fixed, min(p.max_side, p.edge_max_side), outline, wide)
-                thin = _narrowest(pts, new) < wide - 0.5
-                st = cur if thin else ask(judge, pts, new, cur)
+                start = {u: v for u, v in pts.items() if u in used}
+                for rings in range(RINGS, -1, -1):
+                    pts = _settle(start, new, set(to.values()) & used, held if outline is not None else fixed, min(p.max_side, p.edge_max_side), outline, wide, rings)
+                    thin = _narrowest(pts, new) < wide - 0.5
+                    st = cur if thin else ask(judge, pts, new, cur)
+                    if thin or no_worse(st, cur) or not again(st, cur):
+                        break
                 bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
                 if not thin and no_worse(st, cur) and (bends <= 0 or (not cells and -neg > BEND_COST * bends)):          # rows joined one over never add a visible bend
                     became = {**{u: to.get(v, v) for u, v in became.items()}, **to}
@@ -570,8 +582,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None):
                 if _narrowest(pts, els) < wide - 0.5:
                     continue
                 st = ask(judge, pts, els, cur)
-                bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
-                if no_worse(st, cur) and cand[0] > BEND_COST * max(0, bends):
+                if no_worse(st, cur) and pays(cand[0], pts, els, xy, quads):
                     xy, quads, cur, done = pts, els, st, True
                     at = (at & set(xy)) | set(cand[1])
                     break

@@ -74,7 +74,8 @@ def _targets(sd, cols, segs):
 
 
 def snap_out(poly, reach, cols, segs):
-    """Every bare side of one opening goes out to the nearest column / wall / beam line within reach. Returns (opening, the moves in in)."""
+    """Every bare side of one opening goes out to the nearest column / wall / beam line within reach. Returns (opening, the moves in in). A side stays as
+    drawn when another column would stand close behind its new place: the mesh line of that column runs there, and the wedge in between has no element."""
     from .engine import NODE_TOL, _clear_of_features, _grown_polygon, find_openings
     clear = lambda q: _clear_of_features(q.difference(poly), q.buffer(-1.0), cols, segs)
     square = box(*poly.bounds)
@@ -82,7 +83,7 @@ def snap_out(poly, reach, cols, segs):
     hole = find_openings(box(*start.buffer(100.0).bounds).difference(start), segs, 1.0)
     if len(hole) != 1:
         return poly, []
-    h, grow = hole[0], {}
+    h, grow, wedge = hole[0], {}, {}
     for sd in h["sides"]:
         if sd["lined"]:
             continue
@@ -93,26 +94,33 @@ def snap_out(poly, reach, cols, segs):
                 best = d
         if best is not None:
             grow[sd["k"]] = best
+            beside = [(c["x"], c["y"]) if sd["axis"] == "V" else (c["y"], c["x"]) for c in cols]
+            wedge[sd["k"]] = any(NODE_TOL < (across - sd["c"]) * sd["sign"] - best <= reach for across, along in beside if sd["lo"] <= along <= sd["hi"])
     while grow:
         q = _grown_polygon(h, grow)
-        if q.is_valid and q.buffer(0.01).contains(start) and clear(q):
+        ok = q.is_valid and q.buffer(0.01).contains(start) and clear(q)
+        if ok and not any(wedge[k] for k in grow):
             return q, [round(v, 1) for _, v in sorted(grow.items())]
-        grow.pop(max(grow, key=lambda k: (grow[k], k)))          # the longest move first
+        grow.pop(max((k for k in grow if wedge[k] or not ok), key=lambda k: (grow[k], k)))          # the longest move first
     return start, [0.0] if start is not poly and start.area > poly.area + 1.0 else []
 
 
-def pieces(polys, floor, p=None, cols=(), segs=()):
-    """(solid slab, the openings to take out of it one by one, report of what opening_snap changed)"""
+def pieces(polys, floor, p=None, cols=(), segs=(), holes=True):
+    """(solid slab, the openings to take out of it one by one, report of what opening_snap changed). An opening marked as_is keeps its outline (engine.slab_parts
+    hands every slab the outlines of the whole floor). holes=False: the holes between slab objects are left out."""
     solid = unary_union(polys)
     reach = float(getattr(p, "opening_snap", 0.0) or 0.0)
     drawn = outlines(floor)
     ops = [g for _, g, _ in drawn]
     report = [{"at": [round(v, 1) for v in g.bounds], "moved_in": [], "straight": round(m, 1)} for _, g, m in drawn if m > 0.25]
     if reach > 0:
-        ops += [Polygon(r) for g in getattr(solid, "geoms", [solid]) for r in g.interiors if Polygon(r).area >= 144.0]
+        done = {str(o["uid"]) for o in floor.get("openings") or [] if o.get("as_is")}
+        still = [uid in done for uid, _, _ in drawn]
+        if holes:
+            ops += [Polygon(r) for g in getattr(solid, "geoms", [solid]) for r in g.interiors if Polygon(r).area >= 144.0]
         out = []
-        for q in ops:
-            new, moved = snap_out(q, reach, cols, segs)
+        for i, q in enumerate(ops):
+            new, moved = (q, []) if i < len(still) and still[i] else snap_out(q, reach, cols, segs)
             out.append(new)
             if moved:
                 report.append({"at": [round(v, 1) for v in q.bounds], "moved_in": moved})

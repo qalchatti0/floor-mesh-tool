@@ -98,6 +98,7 @@ PYTHON SCOPE CAP (Roadmap Phase 3): numpy, shapely, pydantic, FastAPI, pytest.
 from __future__ import annotations
 
 import collections
+import functools
 import math
 import time
 from bisect import bisect_left
@@ -207,6 +208,14 @@ class Params:
     # split_slabs (dev 4): a floor made of separate slabs (expansion joints) is meshed slab by slab, each on its own grid lines, so a line needed
     # in one slab never cuts strips through the other. False = one set of lines over the whole floor.
     split_slabs: bool = True
+    # floor_area: internal, for one of several separate slabs: the slab area of the whole floor in sq in. The gap and the overhang at the slab edge count as shares
+    # of it, as they do when the floor is measured as a whole; as shares of a small slab the same gap would count several times. NOT in the API.
+    floor_area: float = 0.0
+    # beside: internal, for one of several separate slabs: the slabs beside it (WKB as hex text). No element may lie on them: the finishing passes keep off them as
+    # off an opening. Without it an element cut across the joint, and pulling it back afterwards left a strip without mesh (l02: 203 in wide). NOT in the API.
+    beside: str = ""
+    # draft: internal, for a finished solid mesh that is only the start of cutting the openings (tune.py): the edge passes run once instead of up to four times. NOT in the API.
+    draft: bool = False
     keep_target: bool = False       # internal: the result also carries what _join_slabs needs. NOT in the API.
     # drop_lines: ((axis, coordinate), ...) grid lines removed AFTER fill. Internal (line-removal search); NOT in the API.
     drop_lines: tuple = ()
@@ -435,6 +444,12 @@ def signed_area(q):
         x2, y2 = q[(k + 1) % len(q)]
         a += x1 * y2 - x2 * y1
     return a / 2.0
+
+
+@functools.lru_cache(maxsize=50000)
+def _quad_facts(q):
+    """(signed area, *quad_quality, longest side) of one element, by its corners. A trial move changes a few elements, so nearly all are looked up."""
+    return signed_area(q), *quad_quality(q), max(math.hypot(q[m][0] - q[(m + 1) % len(q)][0], q[m][1] - q[(m + 1) % len(q)][1]) for m in range(len(q)))
 
 
 def quad_quality(q):
@@ -1486,15 +1501,15 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     """One floor -> one mesh. With Params.line_merge (default) the R14 thin-bay merge runs first (see _merge_lines);
     line_merge=False is one plain build. Same floor and params give the same answer (result["line_merge"]["seconds"] aside)."""
     p = params or Params()
-    if floor.get("openings"):               # the solid slab first, then the openings are cut into its mesh (app/cutin.py)
-        from .cutin import finish, solid_floor
-        return finish(floor, p, mesh_floor(solid_floor(floor), replace(p, keep_target=True)))
     if p.split_slabs:
         parts = slab_parts(floor, p)
         if len(parts) > 1:
-            one = replace(p, split_slabs=False)
-            got = join_slabs(floor, p, [mesh_floor(f, replace(one, keep_target=True)) for f in parts])
-            return better_whole(got, lambda: mesh_floor(floor, one), p)
+            got = join_slabs(floor, p, [mesh_floor(f, q) for f, q in zip(parts, of_floor(p, parts))])
+            return better_whole(got, lambda: mesh_floor(floor, replace(p, split_slabs=False)), p)
+    if floor.get("openings"):               # the solid slab first, then the openings are cut into its mesh (app/cutin.py)
+        from .cutin import solid_floor
+        from .tune import cut_openings
+        return cut_openings(floor, p, [mesh_floor(solid_floor(floor), replace(p, keep_target=True, draft=True))])[0][0]
     if not p.line_merge:
         return _mesh_once(floor, p)
     r = _merge_lines(floor, p)
@@ -1518,7 +1533,8 @@ SLAB_MIN_AREA = 14400.0      # sq in; a separate scrap of slab smaller than this
 
 def slab_parts(floor, p):
     """The floor cut into its separate slabs: [floor dict], west to east; [floor] when it is one slab. A column goes to the nearest slab. A wall or
-    beam goes to every slab it touches (each slab lines its own stretch), or to the nearest one. The input is not changed."""
+    beam goes to every slab it touches (each slab lines its own stretch), or to the nearest one. An opening goes to every slab it takes a piece of, with the outline
+    it has on the whole floor (a side can move out to a column of the slab beside it: opening_snap). The input is not changed."""
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     shells = []
     for sh in floor["shells"]:
@@ -1532,7 +1548,7 @@ def slab_parts(floor, p):
 
     def nearest(q):
         return min(range(len(big)), key=lambda k: (round(big[k].distance(q), 6), k))
-    parts = [{**floor, "shells": [], "plan_columns": [], "plan_segments": []} for _ in big]
+    parts = [{**floor, "shells": [], "plan_columns": [], "plan_segments": [], "openings": []} for _ in big]
     for sh, q in shells:
         if q.area > 0:
             parts[nearest(q.representative_point())]["shells"].append(sh)
@@ -1542,7 +1558,49 @@ def slab_parts(floor, p):
         ln = LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])])
         for k in [k for k in range(len(big)) if big[k].distance(ln) <= 1.0] or [nearest(ln)]:
             parts[k]["plan_segments"].append(g)
+    if floor.get("openings"):
+        from .cutin import SMALLEST
+        from .openings import outlines, pieces
+        _, cols, segs = _features(floor, p)
+        for (uid, _, _), q in zip(outlines(floor), pieces([q for _, q in shells], floor, p, cols, segs)[1]):
+            for part, g in zip(parts, big):
+                if q.intersection(g).area >= SMALLEST:
+                    part["openings"].append({"uid": uid, "vertices": [list(c) for c in q.exterior.coords[:-1]], "as_is": True})
     return parts
+
+
+def of_floor(p, parts):
+    """The settings for each of the separate slabs of a floor: its edge is measured as a share of the whole floor (Params.floor_area) and the other slabs are
+    closed to its elements (Params.beside)."""
+    slabs = [_slab(f, p) for f in parts]
+    return [replace(p, split_slabs=False, keep_target=True, floor_area=sum(s.area for s in slabs),
+                    beside=unary_union([s for i, s in enumerate(slabs) if i != k]).wkb_hex) for k in range(len(slabs))]
+
+
+@functools.lru_cache(maxsize=16)
+def _outline_of(text):
+    from shapely import from_wkb
+    return from_wkb(text)
+
+
+def slab_beside(p):
+    """The slabs beside the one that is being finished, or None."""
+    return _outline_of(p.beside) if p.beside else None
+
+
+def _slab(floor, p):
+    """The solid slab of a floor: its slab objects as one shape."""
+    pts = _features(floor, p)[0]
+    outlines = [[pts[u] for u in (sh.get("vertices") or sh.get("corners")) if u in pts] for sh in floor["shells"] if sh.get("section") not in p.exclude_sections]
+    return unary_union([Polygon(c).buffer(0) for c in outlines if len(c) >= 3])
+
+
+def _features(floor, p):
+    """(points, columns, walls and beams) of a floor that count with these settings, in the fixed order."""
+    ex = {str(u) for u in p.exclude_column_uids}
+    cols = sorted((c for c in floor.get("plan_columns", []) if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in ex), key=lambda c: str(c["uid"]))
+    return ({q["uid"]: (float(q["x"]), float(q["y"])) for q in floor["points"]}, cols,
+            sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"]))))
 
 
 def _clear_overlap(xy, quads, slab_of, doms, cols, segs, p):
@@ -1574,11 +1632,12 @@ def _clear_overlap(xy, quads, slab_of, doms, cols, segs, p):
     return xy
 
 
-def better_whole(joined, build_whole, p):
+def better_whole(joined, build_whole, p, parts=()):
     """The joined slabs, unless they could not be joined or still break a core rule (overlap, hanging node, lost wall ...): then the floor is also
-    built in one piece and the better of the two is used."""
+    built in one piece and the better of the two is used. parts = the meshes that were joined, when they are the best a search found: what is broken in
+    them already does not come from the joint, and building the floor in one piece does not mend it."""
     from .tune import core_broken_count, finalist_rank
-    if joined is not None and core_broken_count(joined["metrics"], p) == 0:
+    if joined is not None and core_broken_count(joined["metrics"], p) <= sum(core_broken_count(r["metrics"], p) for r in parts):
         return joined
     whole = build_whole()
     if joined is None or (whole["status"] == "SUCCEEDED" and finalist_rank(whole["metrics"], p) < finalist_rank(joined["metrics"], p)):
@@ -1588,10 +1647,13 @@ def better_whole(joined, build_whole, p):
 
 def _clear_joint(xy, quads, slab_of, fixed, segs, clear=0.6):
     """Two separate slabs a fraction of an inch apart are not joined, but a node of one that stands within the hanging-node tolerance (0.5 in) of a
-    side of the other reads as a hanging node (l04: 0.48 in). It moves straight away from that side until it is `clear` in off it. A node on a
-    column, a wall or a wall end never moves, and a move stays only when fewer nodes hang. Changes xy."""
-    n = collections.Counter(tuple(sorted((q[k - 1], q[k]))) for q in quads for k in range(len(q)))
-    rim = [k for k, c in n.items() if c == 1]
+    side of the other reads as a hanging node (l04: 0.48 in). It moves straight away from that side, off the element behind it, until it is `clear` in off it. A
+    node on a column, a wall or a wall end never moves, and a move stays only when fewer nodes hang. Changes xy."""
+    own = collections.defaultdict(list)
+    for q in quads:
+        for k in range(len(q)):
+            own[tuple(sorted((q[k - 1], q[k])))].append(q)
+    rim = [k for k, qs in own.items() if len(qs) == 1]
     walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
 
     def hanging():
@@ -1603,8 +1665,10 @@ def _clear_joint(xy, quads, slab_of, fixed, segs, clear=0.6):
             continue
         dx, dy = xy[b][0] - xy[a][0], xy[b][1] - xy[a][1]
         L = math.hypot(dx, dy)
-        off = (dx * (y - xy[a][1]) - dy * (x - xy[a][0])) / L             # signed: left of a-b is positive
-        step = math.copysign(clear, off) - off
+        q = own[tuple(sorted((a, b)))][0]
+        off, inside = [(dx * (v - xy[a][1]) - dy * (w - xy[a][0])) / L          # signed: left of a-b is positive
+                       for w, v in ((x, y), [sum(xy[c][k] for c in q) / len(q) for k in (0, 1)])]
+        step = -math.copysign(clear, inside) - off
         xy[u] = (x - dy / L * step, y + dx / L * step)
         new = hanging()
         if len(new) < len(now):
@@ -1619,6 +1683,7 @@ def join_slabs(floor, p, results):
     from . import post
     if any(r["status"] != "SUCCEEDED" or not r["elements"] for r in results):
         return None
+    results = [{**r, **r.get("solid", {})} for r in results]
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     xy, quads, recs, original, pre, targets, slab_of = {}, [], [], set(), [], [], {}
     by_uid = {str(sh["uid"]): sh for sh in floor["shells"]}
@@ -1690,11 +1755,22 @@ def join_slabs(floor, p, results):
         slab_of = {ids[u]: k for u, k in slab_of.items() if u in ids}
     fixed += _outline_corners(domain)
     _clear_joint(xy, quads, slab_of, fixed, segs)
+    holes = None
+    if floor.get("openings"):
+        from .cutin import moved_note, opening_report, solid_apart
+        from .openings import pieces
+        solid, ops, moved = pieces([Polygon([pts[u] for u in v if u in pts]).buffer(0) for sh in floor["shells"] for v in [sh.get("vertices") or sh.get("corners")]
+                                    if sh.get("section") not in p.exclude_sections and sum(u in pts for u in v) >= 3], floor, p, cols, segs, holes=False)
+        pre += [w for w in map(moved_note, moved) if w not in pre]
+        state_of, said = opening_report(floor, ops, solid, xy, quads, cols)
+        pre += said
+        holes = {**state_of, "elements_solid": sum(r["openings"]["elements_solid"] if r.get("openings") else len(r["elements"]) for r in results),
+                 "steps": [s for r in results if r.get("openings") for s in r["openings"]["steps"]]}
     n_pre = len(pre)
     ms = measure_mesh(xy, quads, domain, cols, segs, p, pre, area_domain=target, parents=[at[id(q)] for q in recs],
                       original=original, rim_cores=rim)
     lead = max(results, key=lambda r: r["metrics"]["slab_area"])
-    out = {k: v for k, v in lead.items() if k != "target"}
+    out = {k: v for k, v in lead.items() if k not in ("target", "plain", "solid", "openings")}
     elements = [{"local_uid": i + 1, "nodes": list(q), "area": pe["area"], "parent_uid": rec["uid"], "section": rec.get("section"),
                  "min_angle": pe["min_angle"], "aspect": pe["aspect"]} for i, (q, rec, pe) in enumerate(zip(quads, recs, ms["per_element"]))]
     out.update(nodes=ms["nodes"], elements=elements, metrics=ms["metrics"], validation_warnings=pre)
@@ -1716,6 +1792,9 @@ def join_slabs(floor, p, results):
     if p.keep_target:
         out["target"] = {"wkb": target.wkb, "slab": domain.wkb, "warnings": n_pre}
     out["slabs"] = [{"elements": len(r["elements"]), "bounds": [round(v, 1) for v in from_wkb(r["target"]["slab"]).bounds]} for r in results]
+    if holes is not None:
+        out["openings"] = holes
+        solid_apart(out)
     return out
 
 
@@ -1780,7 +1859,7 @@ def _merge_lines(floor, p):
             if not changed or timed_out:
                 break
     final = _mesh_once(floor, replace(base, post_passes=p.post_passes, split_opening_corners=p.split_opening_corners)) if (dropped or p.post_passes or p.split_opening_corners) else cur
-    if dropped and final["status"] == "SUCCEEDED" and broken_count(final["metrics"], p) > 0:
+    if dropped and not p.draft and final["status"] == "SUCCEEDED" and broken_count(final["metrics"], p) > 0:
         # the thin-bay merge must never leave the floor worse than not merging: compare with the plain build
         plain = _mesh_once(floor, replace(p, line_merge=False))
         if plain["status"] == "SUCCEEDED" and broken_count(plain["metrics"], p) < broken_count(final["metrics"], p):
@@ -2301,9 +2380,8 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     straddle = 0
     per_element = []
     for k, ids in enumerate(quads):
-        q = [tuple(xy[u]) for u in ids]
-        a = signed_area(q)
-        ang, ratio, convex, ang_max = quad_quality(q)
+        q = tuple(tuple(xy[u]) for u in ids)
+        a, ang, ratio, convex, ang_max, longest = _quad_facts(q)
         ex, ey = round(sum(v[0] for v in q) / 4, 1), round(sum(v[1] for v in q) / 4, 1)
         label = labels[k] if labels else f"element {k + 1}"
         if a <= 0 or not convex:
@@ -2326,7 +2404,6 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
             qp = Polygon(q)
             if qp.is_valid and qp.area > 0 and parents[k]["poly"].intersection(qp).area / qp.area < 0.9:
                 straddle += 1
-        longest = max(math.hypot(q[m][0] - q[(m + 1) % len(q)][0], q[m][1] - q[(m + 1) % len(q)][1]) for m in range(len(q)))
         per_element.append({"area": round(abs(a), 6), "min_angle": round(ang, 2), "aspect": round(ratio, 3),
                             "longest_side": longest})
     if straddle:
@@ -2504,13 +2581,15 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         u = quads_out[i]
         warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
                          "x": round(sum(xy_out[n][0] for n in u) / len(u), 1), "y": round(sum(xy_out[n][1] for n in u) / len(u), 1)})
+    keep_out = keep_out if keep_out is not None else slab_beside(p)
     on_next = over_openings(xy_out, quads_out, [keep_out], each=True)[0] if keep_out is not None and not keep_out.is_empty else []
     gap_widest = max([pc["width"] for pc in om["gaps"] if pc["area"] > 100.0] or [0.0])
     metrics.update({
-        "outline_gap_pct": round(om["gap_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
-        "outline_over_pct": round(om["overhang_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
+        "outline_gap_pct": round(om["gap_area"] / (p.floor_area or om["slab_area"]) * 100, 3) if om["slab_area"] else 0.0,
+        "outline_over_pct": round(om["overhang_area"] / (p.floor_area or om["slab_area"]) * 100, 3) if om["slab_area"] else 0.0,
         "outline_widest_in": round(max([pc["width"] for pc in om["gaps"] + om["overhangs"]] or [0.0]), 1),
         "outline_gap_widest_in": round(gap_widest, 1),
+        "open_gap": round(om["open_gap"], 1),
         "wall_ends_total": ends_total,
         "wall_ends_ok": ends_ok,
         "elements_over_openings": over_open,
@@ -2827,6 +2906,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         parents = [_parent_of(shells, Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4)) for q in quads]
         labels = None
         post_info["elements_before"] = n_before
+        plain = post_info.pop("plain", None)
     w_base = list(warnings)
     n_pre = len(w_base)
     ms = measure_mesh(xy, quads, domain, cols, segs, p, w_base, area_domain=area_domain,
@@ -2870,6 +2950,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "metrics": ms["metrics"],
         "validation_warnings": warnings,
         **({"post": post_info} if post_info is not None else {}),
+        **({"plain": plain} if post_info is not None and plain is not None and p.keep_target else {}),
         **({"target": {"wkb": (area_domain if area_domain is not None else domain).wkb, "slab": domain.wkb, "warnings": n_pre}} if p.keep_target else {}),
     }
 
