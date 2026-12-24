@@ -23,6 +23,7 @@ export const CORE_CLOSED_MIN = 0.7  // the part of a core's outline that walls a
 export const MIN_ON_SLAB = 0.5     // the part of an opening's own area that must lie on this floor's slab
 export const MATCH_TOL = 1         // in, per corner: the same opening on two levels
 const RECORDER = 'DriftRecorder'   // the section of frames that are no real columns
+const COLUMN_ON_EDGE = 0.01       // in: a column this close to an opening's outline is on it
 
 export function polygonArea(v) {
   let a = 0
@@ -229,8 +230,11 @@ function inOpenCores(openings, segments) {
 }
 
 // The columns that stand in an opening. With the opening cut out they have no slab around them, so it starts unticked.
+// A column on the outline (within COLUMN_ON_EDGE) has slab beside it: it does not stand in the opening.
 function columnsInside(vertices, columns) {
-  return columns.filter((c) => c.section !== RECORDER && intervals(edgesOf(vertices), c.y).some(([a, b]) => a < c.x && c.x < b)).map((c) => String(c.label ?? c.uid))
+  const edges = edgesOf(vertices)
+  const inside = (c) => intervals(edges, c.y).some(([a, b]) => a < c.x && c.x < b) && edges.every(([a, b]) => toSegment([c.x, c.y], a, b) > COLUMN_ON_EDGE)
+  return columns.filter((c) => c.section !== RECORDER && inside(c)).map((c) => String(c.label ?? c.uid))
 }
 
 // The entry of one story for one floor: { openings: offered, not_used: [{uid, reason}] }.

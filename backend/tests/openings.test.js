@@ -120,6 +120,24 @@ describe('which openings belong to a floor', () => {
     expect([a.default_on, a.columns_inside]).toEqual([false, ['C226']])
     expect([b.default_on, b.columns_inside]).toEqual([true, undefined])
   })
+  test('a column on any side or corner of an opening does not stand in it, one strictly inside does', () => {
+    const inside = (vertices, x, y) => entryForFloor({ openings: [{ uid: 'o', vertices }], unread: [] },
+      { ...floorJson('P02'), plan_columns: [{ uid: '7', label: 'C1', section: 'COL', x, y }] }).openings[0]
+    const box = rect(500, 300, 400, 200)
+    // bottom, top, left, right, a corner, and 0.005 in inside the outline
+    for (const [x, y] of [[700, 300], [700, 500], [500, 400], [900, 400], [500, 300], [700, 300.005], [500.005, 400]]) {
+      expect([x, y, inside(box, x, y).default_on, inside(box, x, y).columns_inside]).toEqual([x, y, true, undefined])
+    }
+    for (const [x, y] of [[700, 400], [700, 300.02]]) expect([inside(box, x, y).default_on, inside(box, x, y).columns_inside]).toEqual([false, ['C1']])
+  })
+  test('the same in an opening that is not a rectangle', () => {
+    const shape = [[200, 100], [300, 100], [300, 300], [600, 300], [600, 400], [200, 400]]   // an L
+    const inside = (x, y) => entryForFloor({ openings: [{ uid: 'o', vertices: shape }], unread: [] },
+      { ...floorJson('P02'), plan_columns: [{ uid: '7', label: 'C1', section: 'COL', x, y }] }).openings[0].columns_inside
+    expect([inside(250, 200), inside(500, 350), inside(250, 350)]).toEqual([['C1'], ['C1'], ['C1']])
+    // the notch, the bottom of the long leg, the inner sides, the inner corner
+    expect([inside(450, 200), inside(450, 300), inside(300, 200), inside(300, 300)]).toEqual([undefined, undefined, undefined, undefined])
+  })
   const ticked = (vertices) => entryForFloor({ openings: [{ uid: 'o', vertices }], unread: [] }, floorJson('P02')).openings[0].default_on
   test('a long opening below 25,000 sq in starts unticked', () => {
     const v = rect(100, 100, 224, 91.6875)                           // 20,538 sq in, 2.44 times as long as wide

@@ -9,13 +9,13 @@ THE PROBLEM IT SOLVES
 
 WHAT THIS IS - AND WHAT IT IS NOT
     This is a SEARCH, the classical-AI kind (Roadmap §5.1): try a fixed list of
-    (h, s) pairs, throw away every mesh that breaks a hard rule, and keep the
-    one with the fewest elements. It is exhaustive over a small grid, so it is
+    (h, s) pairs, finish the best of them, and keep the one with the lowest
+    score (finalist_rank). It is exhaustive over a small grid, so it is
     deterministic too - same floor, same answer, every time.
     It is NOT machine learning (nothing is trained) and NOT the Phase 7
     metaheuristic (which would relax the full-span grid itself).
 
-THE RULES A CANDIDATE MUST PASS (all measured on the output):
+THE HARD RULES (all measured on the output, see hard_items; the search puts a mesh that passes them first):
     - every column on its own node            (columns_on_node == columns_total)
     - every wall/beam along mesh edges        (segments_fully_on_edges == segments_total)
     - no inverted or non-convex element       (bad_elements == 0)
@@ -23,12 +23,12 @@ THE RULES A CANDIDATE MUST PASS (all measured on the output):
     - no element corner sharper than MIN_ANGLE or flatter than MAX_ANGLE (M2)
     - no two nodes closer than the minimum node spacing, no zero-length edge (M3)
 
-SCORE among the survivors (grid-bend-1.7): whether more than 5 % of elements sit outside the 30-150 deg band,
+SCORE in the search (grid-bend-1.7): whether more than 5 % of elements sit outside the 30-150 deg band,
 then fewest elements plus KINK_COST per line turning more than KINK_TARGET (30 deg) and KINK_HARD_COST more per
 line turning more than KINK_HARD (45 deg, rule M13) - a few extra elements are worth a straighter mesh (Qusay 2026-12-10:
 "ok to add shell elements to make things more uniform") - then band count, then the largest smallest angle.
-If none survive, the least-bad one is returned with its broken rules listed -
-the search never hides a failure.
+The finished meshes are put in order by finalist_rank: no core rule broken, no element over an opening, no bend over 45 deg and no side over the
+limit, then fewest elements plus the prices of split bays, bends, bad shapes and broken rules. What the picked mesh breaks is listed: the search never hides a failure.
 """
 from __future__ import annotations
 
@@ -50,18 +50,19 @@ SIZES = [300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0]
 SNAP_FRACTIONS = [0.3, 0.375, 0.45]
 log = logging.getLogger(__name__)
 KINK_COST = 2       # elements one line kink over 30 deg is worth in the score (M13)
-BROKEN_COST = 6     # elements one broken thing is worth between two finalists that BOTH break a rule
+BROKEN_COST = 6     # elements one broken thing is worth between two finished meshes
 KINK_HARD_COST = 6  # ... and one over 45 deg (on top of KINK_COST)
-OUTLINE_COST = 2    # ... and one piece of gap or overhang at the slab edge (_broken_cost)
-SPLIT_COST = 3      # elements one column bay split in two is worth between two finished meshes (owner 12-18: one element per bay, then straight lines,
-SKEW_COST = 3       # then near-rectangles, then the fewest elements) ... and one element with a corner more than 30 deg off square
-RECT_TARGET = 0.70  # M15: share of near-rectangular elements asked of a mesh that breaks a rule
+OUTLINE_COST = 2    # ... and one piece of gap or overhang at the slab edge (12 in of width or 0.05 % of the slab) to a step that takes a line out (post.for_fewer)
+EDGE_COST = 4       # ... and to the final pick, where no later step can close it any more
+SPLIT_COST = 10     # elements one column bay split in two is worth between two finished meshes (owner 12-18: one element per bay, then straight lines,
+                    # then near-rectangles, then the fewest elements); what the shape of an element costs is in shape_metrics.bay_price
+LEAN_COST = 6       # ... and one line that leans from a slab corner to a column (owner 12-24: the line of the column goes straight on to the slab edge)
 
 
 def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> list[tuple[str, int, str]]:
     """The hard rules a mesh breaks, as (kind, how many things, text). The one place the rules are written down.
-    shape=True adds the two shape rules the final-pass judges use (dev 4): no element corner outside 30-150 deg (angle_band)
-    and a mesh line through every column on a node, both ways (col_lines, the study ruler's R10). The parameter search (auto_tune's cheap ranking) and the
+    shape=True adds the shape rules the final-pass judges use (dev 4): no element corner outside 30-150 deg (angle_band), a mesh line
+    through every column on a node, both ways (col_lines, the study ruler's R10), and no line leaning from a slab corner to a column (leaning). The parameter search (auto_tune's cheap ranking) and the
     default callers keep the rule set without them, so the pre-dev-4 choices and tests are unchanged."""
     params = params or Params()
     out = []
@@ -94,6 +95,9 @@ def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> li
     if NEW_HARD_CHECKS and shape and m.get("columns_lines_both", m["columns_on_node"]) < m["columns_on_node"]:
         n = m["columns_on_node"] - m["columns_lines_both"]
         out.append(("col_lines", n, f"{n} column(s) without a mesh line through them both ways"))
+    lean = m.get("leaning_lines", 0) + (0 if params.spokes else m.get("leaning_at_openings", 0))
+    if NEW_HARD_CHECKS and shape and lean:
+        out.append(("leaning", lean, f"{lean} mesh line(s) leaning from a slab corner to a column"))
     if NEW_HARD_CHECKS and m.get("elements_aspect_over_15", 0):
         out.append(("aspect", m["elements_aspect_over_15"], f"{m['elements_aspect_over_15']} element(s) with aspect over {MAX_ASPECT:g}"))
     if NEW_HARD_CHECKS and m.get("longest_side_interior", 0.0) > params.max_side + 1e-6:
@@ -128,7 +132,8 @@ def hard_checks(m: dict, params: Params | None = None, shape: bool = False) -> l
 
 
 def broken_rules(m: dict, params: Params | None = None) -> list[str]:
-    return hard_checks(m, params)
+    """What the report of a finished mesh names: the hard checks and the lines that lean from a slab corner to a column."""
+    return hard_checks(m, params) + [text for kind, _, text in hard_items(m, replace(params or Params(), spokes=True), True) if kind == "leaning"]
 
 
 def broken_count(m: dict, params: Params | None = None, shape: bool = False) -> int:
@@ -164,28 +169,29 @@ def ask(judge, xy, quads, cur):
 
 
 def _broken_cost(m: dict, params: Params) -> float:
-    """What is wrong with a finalist that does not pass, in elements: BROKEN_COST per broken thing (the two shape rules included), OUTLINE_COST per
-    piece of gap or overhang at the slab edge, KINK_HARD_COST more per line kink over 45 deg, KINK_COST per element short of RECT_TARGET.
+    """What is wrong with a finalist that does not pass, in elements: BROKEN_COST per broken thing (the shape rules included), EDGE_COST per
+    piece of gap or overhang at the slab edge, KINK_HARD_COST more per line kink over 45 deg. The shapes have their price in _shape_score.
     With one price for all, a spike at a column weighed no more than one small edge gap (l06_t3: 56 elements with 3 sharp kinks beat 63 with none)."""
     prof = broken_profile(m, params, True)
+    prof.pop("leaning", 0)          # priced in _shape_score, whether another rule is broken or not
     edge = sum(n for k, n in prof.items() if k in ("outline_gap", "outline_over"))
-    skew = max(0.0, RECT_TARGET - (m.get("rect_share") or 0.0)) * m["element_count"]
-    return BROKEN_COST * (sum(prof.values()) - edge) + OUTLINE_COST * edge + KINK_HARD_COST * m.get("kinks_all_over_45", 0) + KINK_COST * skew
+    return BROKEN_COST * (sum(prof.values()) - edge) + EDGE_COST * edge + KINK_HARD_COST * m.get("kinks_all_over_45", 0)
 
 
-def _shape_score(m: dict) -> int:
-    return m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + SKEW_COST * m.get("skewed_elements", 0)
+def _shape_score(m: dict) -> float:
+    return (m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + LEAN_COST * m.get("leaning_lines", 0)
+            + m.get("shape_price", 0.0))
 
 
 def finalist_rank(m: dict, params: Params) -> tuple:
-    """The order of finished meshes: no core rule broken, no element over an opening, every rule passed, then fewest elements plus the price of split bays, bends, skewed
-    elements and what is wrong."""
-    core, broken = core_broken_count(m, params), broken_count(m, params)
+    """The order of finished meshes: no core rule broken, no element over an opening, no bend over 45 deg and no side over the limit, then fewest elements plus the price of split bays, bends, bad
+    shapes and what is wrong. A mesh that passes every rule no longer goes before all others (owner's order: one element per bay comes first): on p01 a gap of 48 in at the slab edge
+    weighed more than 14 split bays."""
+    core = core_broken_count(m, params)
     prof = broken_profile(m, params)
     if "area" in prof and 100.0 * (abs(m["area_error"]) - AREA_TOL) <= m.get("outline_gap_pct", 0.0) + m.get("outline_over_pct", 0.0):
         core -= 1          # what gap and overhang do not explain is within the area rule: that rule is gap minus overhang, so a mesh that overhangs more can pass it: here both are counted on their own (still broken, still priced)
-    score = _shape_score(m)
-    return core, m.get("elements_over_openings", 0), broken > 0, score + (_broken_cost(m, params) if broken else 0)
+    return core, m.get("elements_over_openings", 0), m.get("kinks_all_over_45", 0) > 0 or bool({"side_interior", "side_edge"} & set(prof)), _shape_score(m) + _broken_cost(m, params)
 
 
 NEAR_TIE = 0.01         # finished meshes that break a rule and score within this share of the best are equal: the price of what is broken is an estimate
@@ -197,7 +203,7 @@ def best_first(ms: list, params: Params) -> list:
     One node a few inches off no longer swaps two meshes."""
     ranks = [finalist_rank(m, params) for m in ms]
     order = sorted(range(len(ms)), key=lambda i: (ranks[i], i))
-    if not order or not ranks[order[0]][2]:
+    if not order or not broken_count(ms[order[0]], params):
         return order
     top = ranks[order[0]]
     near = [i for i in order if ranks[i][:3] == top[:3] and ranks[i][3] <= top[3] * (1.0 + NEAR_TIE)]
@@ -218,8 +224,9 @@ FINALISTS_TOP = 3   # of them, the top three by the plain score; the rest are th
 # top three the best cheap candidate of each other target size is finished too. Each is one independent build; they run in parallel worker
 # processes when the machine has the cores. The answer never depends on how many workers there are.
 CUT_BEST = 3        # the openings are cut into this many finished meshes of the solid slab, the best ones first, and into the grid each was made from
+CUT_APART = 1       # ... and into this many of those from the search with split_leaning: its best mesh won on one slab part of 18, its second best on none
 JOIN_BEST = 5       # of every separate slab this many different meshes are tried beside the best ones of the other slabs
-MAX_WORKERS = 12
+MAX_WORKERS = 24
 WORKER_TIMEOUT = 900      # s; a worker that hangs is stopped and its share is built in this process
 
 
@@ -240,7 +247,12 @@ def _do(job: tuple) -> dict:
         from .engine import join_slabs
         return join_slabs(*a)
     from .cutin import finish
-    return finish(*a)
+    try:
+        return finish(*a, once=a[-1])      # the second order of the sides only when it makes a difference
+    except Exception as e:                 # one way to cut the openings that fails is one candidate less, not the end of the run
+        from .engine import _rejected
+        log.warning("auto_tune: one cut of the openings failed (%s: %s)", type(e).__name__, e, exc_info=True)
+        return {**_rejected(f"{type(e).__name__}: {e}"), "failed": True}
 
 
 def _build_many(floor: dict, params: list) -> list:
@@ -285,14 +297,25 @@ def _do_many(jobs: list, one_each: bool = False) -> list:
     return out
 
 
-def cut_openings(floor: dict, base: Params, solids: list) -> list:
-    """The openings cut into the finished meshes of the solid slab (the best CUT_BEST) and into their grids, the sides of each opening in either order.
-    Returns [(result, which solid mesh, grid, flip)], best first by the order of finished meshes: which solid mesh is best says little about the mesh with the openings."""
-    ways = [(k, grid, flip) for k in range(min(CUT_BEST, len(solids))) for grid in (False, True) if not grid or solids[k].get("plain") for flip in (False, True)]
-    done = _do_many([("cut", floor, base, solids[k], grid, flip) for k, grid, flip in ways], one_each=True)
+def cut_openings(floor: dict, base: Params, solids: list, best: list | None = None) -> list:
+    """The openings cut into the finished meshes of the solid slab (those at the positions `best`, else the first CUT_BEST) and into their grids, the sides of each opening in either order.
+    Returns [(result, which solid mesh, grid, flip, spokes)], best first by the order of finished meshes: which solid mesh is best says little about the mesh with the openings."""
+    ways = [(k, grid, flip) for k in (range(min(CUT_BEST, len(solids))) if best is None else best) for grid in (False, True) if not grid or solids[k].get("plain") for flip in (False, True)]
+    ways = [(*w, False) for w in ways] + [(k, False, False, True) for k in sorted({w[0] for w in ways})]          # and every mesh once more with Params.spokes
+    jobs = [("cut", floor, replace(base, spokes=True) if spokes else base, solids[k], grid, flip) for k, grid, flip, spokes in ways]
+    done = _do_many(jobs, one_each=True)
+    done = [done[i - 1] if r is None else r for i, r in enumerate(done)]          # None: the same as the first order of the sides (cutin.run)
     good = [(r, *w) for r, w in zip(done, ways) if r["status"] == "SUCCEEDED"]
     if not good:
         return [(done[0], *ways[0])]
+    lost = sum(bool(r.get("failed")) for r in done)
+    if lost:
+        for r in {id(g[0]): g[0] for g in good}.values():
+            xs, ys = zip(*((n["x"], n["y"]) for n in r["nodes"]))          # x, y = the middle of the slab: slabs apart each say it for themselves
+            r["validation_warnings"] = [{"kind": "OPENING", "uid": "cutting", "reason": f"{lost} of {len(done)} ways to cut the openings failed and were left out",
+                                         "x": round((min(xs) + max(xs)) / 2, 1), "y": round((min(ys) + max(ys)) / 2, 1)}, *r.get("validation_warnings", ())]
+            if "target" in r:          # one of the warnings that stay when the slabs of a floor are joined
+                r["target"] = {**r["target"], "warnings": r["target"]["warnings"] + 1}
     return [good[i] for i in best_first([g[0]["metrics"] for g in good], base)]
 
 
@@ -327,7 +350,7 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     things, ...) and the best candidate of every other target size by the kinds score (core rules, broken KINDS, ...),
     because the cheap score cannot see what R14 saves. The builds are independent and run in worker processes when the
     machine has cores (_build_many; same answer with 1 worker). The winner is the first of best_first: no core rule broken,
-    every rule passed, then the fewest elements plus the price of bends, split bays, skewed elements and what is broken.
+    no bend over 45 deg, then the fewest elements plus the price of bends, split bays, bad shapes and what is broken.
     The user's settings (mesh_core_slab, edge_max_side, max_side, min_strip, widen, opening_growth, fill_size ...)
     are carried unchanged into every candidate, never tuned. Same floor and settings give the same answer.
     Openings (app/cutin.py): the search and the finished meshes are those of the solid slab; the openings are cut into the best few of them, and the winner is
@@ -343,7 +366,7 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
                 tun = [e["tuning"] for e in used]
                 lead = max(range(len(used)), key=lambda k: used[k]["metrics"]["slab_area"])
                 r["tuning"] = {"trials": [t for u in tun for t in u["trials"]], "chosen": tun[lead]["chosen"], "chosen_per_slab": [u["chosen"] for u in tun],
-                               "finalists": [f for u in tun for f in u["finalists"]], "passed_all_rules": broken_count(r["metrics"], base) == 0}
+                               "finalists": [f for u in tun for f in u["finalists"]], "passed_all_rules": not broken_rules(r["metrics"], base)}
             return better_whole(r, lambda: auto_tune(floor, replace(base, split_slabs=False), sizes, fractions, finalists), base, used)
     return _tuned(floor, base, sizes, fractions, finalists)[0]
 
@@ -357,17 +380,20 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
     search_base = replace(base, line_merge=False, post_passes=False, beside="")          # the finishing passes clear the joint to the next slab
     trials = []
     ranked = []
+    # a line of its own for a column and a slab corner that would else share a leaning one (Params.split_leaning) helps on one floor and costs lines on the next, which
+    # shows only in the finished mesh: both ways are searched and finished, and the best of each get their openings
+    ways = (False, True) if base.outline_corners else (False,)
     stages = [False, True] if base.chains_first else [False]
     for first in stages:
         if ranked and min(ranked)[0][1] == 0:
             break
-        candidates = [(h, f, aware) for h in sizes or SIZES for f in fractions or SNAP_FRACTIONS for aware in (True, False)]
-        builds = _build_many(floor, [replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
-                                     for h, f, aware in candidates])
-        for (h, f, aware), r in zip(candidates, builds):
+        candidates = [(h, f, aware, apart) for apart in ways for h in sizes or SIZES for f in fractions or SNAP_FRACTIONS for aware in (True, False)]
+        builds = _build_many(floor, [replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first, split_leaning=apart)
+                                     for h, f, aware, apart in candidates])
+        for (h, f, aware, apart), r in zip(candidates, builds):
             # both ways of placing the grid lines are candidates: keeping close columns on separate
             # lines (grid-bend-1.3) saves columns on some floors, costs extra lines on others
-            p = replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first)
+            p = replace(search_base, target_size=h, snap_tol=round(h * f, 1), conflict_aware=aware, chains_first=first, split_leaning=apart)
             if r["status"] != "SUCCEEDED":
                 continue
             m = r["metrics"]
@@ -380,7 +406,7 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
                     m["elements_outside_angle_band"], -m["min_angle_deg"])
             score = (core_broken_count(m, base), broken_count(m, base), over) + tail
             kscore = (core_broken_count(m, base), len(broken_kinds(m, base)), over) + tail   # kinds, not things: R14 fixes many aspect elements at once
-            trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "chains_first": first,
+            trials.append({"target_size": h, "snap_tol": p.snap_tol, "conflict_aware": aware, "chains_first": first, "split_leaning": apart,
                            "element_count": m["element_count"],
                            "min_angle_deg": m["min_angle_deg"], "max_angle_deg": m["max_angle_deg"],
                            "elements_outside_angle_band": m["elements_outside_angle_band"], "area_error": m["area_error"],
@@ -403,15 +429,18 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
                 seen.add(mesh)
                 picked.append(p)
                 sizes_seen.add(p.target_size)
-        for _, _, p, r, _ in ranked:
-            if len(picked) >= min(FINALISTS_TOP, max(1, finalists)):
-                break
-            take(p, r)
-        for _, _, p, r, _ in sorted(ranked, key=lambda t: (t[4], t[1])):
-            if len(picked) >= max(1, finalists):
-                break
-            if p.target_size not in sizes_seen:
+        for apart in ways:
+            mine, had = [t for t in ranked if t[2].split_leaning == apart], len(picked)
+            sizes_seen.clear()
+            for _, _, p, r, _ in mine:
+                if len(picked) - had >= min(FINALISTS_TOP, max(1, finalists)):
+                    break
                 take(p, r)
+            for _, _, p, r, _ in sorted(mine, key=lambda t: (t[4], t[1])):
+                if len(picked) - had >= max(1, finalists):
+                    break
+                if p.target_size not in sizes_seen:
+                    take(p, r)
         picked = [replace(p, line_merge=base.line_merge, post_passes=base.post_passes, beside=base.beside, draft=with_openings is not floor) for p in picked]
         for q, r in zip(picked, _build_many(floor, picked)):
             if r["status"] == "SUCCEEDED":
@@ -422,19 +451,20 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
         finals = [((core_broken_count(r["metrics"], base), broken_count(r["metrics"], base), 0), 0, replace(p, line_merge=base.line_merge, post_passes=base.post_passes), r)
                   for _, _, p, r, _ in ranked[:1]]
     finals = [finals[i] for i in best_first([t[3]["metrics"] for t in finals], base)]
-    about = [{"target_size": q.target_size, "snap_tol": q.snap_tol, "conflict_aware": q.conflict_aware, "chains_first": q.chains_first, "broken": k[1], "core_broken": k[0],
+    about = [{"target_size": q.target_size, "snap_tol": q.snap_tol, "conflict_aware": q.conflict_aware, "chains_first": q.chains_first, "split_leaning": q.split_leaning, "broken": k[1], "core_broken": k[0],
               "score": k[2], "element_count": r["metrics"]["element_count"], "split_bays": r["metrics"].get("split_bays"),
               "skewed_elements": r["metrics"].get("skewed_elements")} for k, _, q, r in finals]
 
     def reported(r, k, **more):
         """r, made with the settings of finalist k, with the report of the search."""
-        return {**r, "tuning": {"trials": trials, "chosen": {a: about[k][a] for a in ("target_size", "snap_tol", "conflict_aware", "chains_first")}, "finalists": about,
-                                **more, "passed_all_rules": broken_count(r["metrics"], base) == 0}}
+        return {**r, "tuning": {"trials": trials, "chosen": {a: about[k][a] for a in ("target_size", "snap_tol", "conflict_aware", "chains_first", "split_leaning")}, "finalists": about,
+                                **more, "passed_all_rules": not broken_rules(r["metrics"], base)}}
     if with_openings is floor:
         return [reported(t[3], k) for k, t in enumerate(finals)]
-    cuts = cut_openings(with_openings, wanted, [t[3] for t in finals])
+    best = sorted(k for apart in ways for k in [k for k, t in enumerate(finals) if t[2].split_leaning == apart][:CUT_APART if apart else CUT_BEST])
+    cuts = cut_openings(with_openings, wanted, [t[3] for t in finals], best)
     if cuts[0][0]["status"] != "SUCCEEDED":
         return [cuts[0][0]]
-    tried = [{"finalist": k, "from_grid": grid, "level_sides_first": flip, "element_count": r["metrics"]["element_count"], "split_bays": r["metrics"].get("split_bays"),
-              "broken": broken_count(r["metrics"], base)} for r, k, grid, flip in cuts]
-    return [reported(r, k, cuts=tried) for r, k, _, _ in cuts]
+    tried = [{"finalist": k, "from_grid": grid, "level_sides_first": flip, "spokes": spokes, "element_count": r["metrics"]["element_count"], "split_bays": r["metrics"].get("split_bays"),
+              "broken": broken_count(r["metrics"], base)} for r, k, grid, flip, spokes in cuts]
+    return [reported(r, k, cuts=tried) for r, k, *_ in cuts]

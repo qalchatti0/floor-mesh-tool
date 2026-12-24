@@ -14,6 +14,7 @@ nothing is left over. The nodes around settle, then the
 judge of the final passes decides. Three rows never become one at the price of a new visible bend for fewer elements alone: straight lines come first. One element per bay comes before
 both, so a bend may be paid for (lineturn.pays) when a column bay that was split becomes one element. Which of two lanes goes first decides what is left to
 join after it: see _better and post._join_lines.
+Of a few lanes that cost no bend the one worth most in the prices of the final pick goes first (lineturn.worth).
 Rule M0: no column, wall end or slab corner is moved or removed, and no line along a wall. Fixed order: the same mesh gives the same answer.
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ import itertools
 import math
 
 from .crossturn import RINGS, _across, _ccw, _narrowest, _Net, _settle, again
-from .lineturn import BEND_COST, _key, new_bends, on_walls, pays
+from .lineturn import BEND_COST, _key, new_bends, on_walls, pays, worth, BEST_OF
 from .outline import _shape, _shape_ok
 from .tune import ask
 from . import shape_metrics as sm
@@ -128,7 +129,7 @@ def _better(new, old):
 
 
 def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=None, tries=TRIES, cols=(), passed=None):
-    """cols = the columns, to see which bays are one element (without them a new bend is never accepted). The lane that saves most goes first. passed = a list: then a
+    """cols = the columns, to see which bays are one element (without them a new bend is never accepted). The lane worth most (lineturn.worth) goes first. passed = a list: then a
     straighter lane goes before it when it is the better one (_better), and the lanes passed over that way are put on the list. If it stays empty, both ways give the same mesh.
     Returns (xy, quads, judgement, lanes joined, {node gone: node it became}, ids of the nodes where two lines end)."""
     xy, quads, became, at_end = dict(xy), [list(q) for q in quads], {}, set()
@@ -179,14 +180,14 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                         if save > 0:
                             cands.append((-save, tuple(stations[a:b + 1]), a > 0 and stations[a - 1], b < n - 1 and stations[b + 1], cells[max(0, a - 1):b + 1], opts[a:b + 1]))
                 k = j + 1
-        best, tried = None, 0
+        best, tried, more = None, 0, []          # more: the lanes that cost no bend and leave no more bays split than the first one found, that one first
         for neg, sts, before, after, cells, opts in sorted(cands, key=lambda c: c[:2]):
             sig = (sts, before, after)
             if sig in refused:
                 continue
             tried += 1
-            if tried > tries or best is not None and best[0] + neg > BEND_COST * best[1]:          # this one and all after it save too little
-                break
+            if tried > tries or (len(more) >= BEST_OF or best[0] + neg > BEST_OF - 1 if more else best is not None and best[0] + neg > BEND_COST * best[1]):
+                break          # this one and all after it save too little
             if best is None:
                 refused.add(sig)
             pick = [opts[i][k] for i, k in enumerate(_path(xy, opts, where))]
@@ -259,7 +260,10 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                         break
                 if got:
                     break
-            if got is None:
+            if more:
+                if got is not None and not got[1] and got[2] <= more[0][2]:
+                    more.append(got)
+            elif got is None:
                 note(-neg, why, [tuple(round(v) for v in xy[u]) for u in sts[0]], len(sts))
             elif best is None:
                 best = got
@@ -268,8 +272,14 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, log=No
                 refused.discard(best[3])          # it may still go later
                 refused.add(sig)
                 best = got
-            if best is not None and (passed is None or not best[1]):
-                break
+            if not more and best is not None and (passed is None or not best[1]):
+                if best[1]:
+                    break
+                more = [best]
+        if more:
+            best = min(enumerate(more), key=lambda t: (-worth(t[1][0], *t[1][4][:2], xy, quads, cols, p.spokes), t[0]))[1]
+            refused.discard(more[0][3])
+            refused.add(best[3])
         if best is None:
             break
         P, els, st, to, used, before, after = best[4]

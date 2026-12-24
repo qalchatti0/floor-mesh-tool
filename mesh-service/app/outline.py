@@ -444,6 +444,8 @@ def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, rea
         """(near-rectangles, straight edges, -worst corner sum) around u, or None when an element leaves its limits."""
         mv = {u: at}
         rect, worst = 0, 0.0
+        if at != m.xy[u] and sum(sm.bay_price(m.pts(m.quads[i], mv)) for i in m.around[u]) > sum(sm.bay_price(m.pts(m.quads[i])) for i in m.around[u]) + 1e-6:
+            return None          # one straight side more is no gain when an element beside it gets a bad corner or a thin strip
         for i in m.around[u]:
             s = _shape(m.pts(m.quads[i], mv), m.limit(m.quads[i]))
             if not _shape_ok(s, _shape(m.pts(m.quads[i]), m.limit(m.quads[i]))):
@@ -460,7 +462,7 @@ def square_up(xy, quads, geo, p, judge, cur, no_worse, corners=(), rounds=4, rea
 
     def step(u):
         x, y = m.xy[u]
-        now = good(u, (x, y))
+        now = good(u, (x, y)) or (-1, -1, -math.inf)          # an element here is bad as it is: any place where none is, is better
         best = None
         tan = free[u]
         if tan is None:

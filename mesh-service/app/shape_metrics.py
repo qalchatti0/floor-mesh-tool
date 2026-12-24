@@ -269,6 +269,136 @@ def _corners(q):
     return out
 
 
+SKEW_FREE = 30.0         # deg off square: up to here a corner has no price
+SKEW_BAD = 45.0          # ... from here on it is a bad shape: one side that comes to a square corner between two others can always halve it, so more than this is never needed there
+SKEW_COSTS = 1.0, 3.0    # elements an element is worth whose worst corner stands just over SKEW_FREE, and at SKEW_BAD (evenly between them)
+BAD_COST = 3.0           # ... that much more just over SKEW_BAD
+BAD_STEP = 3.0           # ... and one more for every step of this many deg further
+STRIP_WIDE = 60.0        # in: an element narrower than this is a thin strip
+STRIP_COST = 3.0         # elements a strip of no width would be worth: the price grows evenly from 0 at STRIP_WIDE
+ANGLE_TOL = 0.05         # deg: a corner this little over SKEW_BAD is not over it
+
+
+def corner_price(worst):
+    """What an element costs, in elements, whose worst corner stands this many deg off square."""
+    if worst <= SKEW_FREE:
+        return 0.0
+    if worst <= SKEW_BAD + ANGLE_TOL:
+        return SKEW_COSTS[0] + (SKEW_COSTS[1] - SKEW_COSTS[0]) * (worst - SKEW_FREE) / (SKEW_BAD - SKEW_FREE)
+    return SKEW_COSTS[1] + BAD_COST + (worst - SKEW_BAD) / BAD_STEP
+
+
+def width_of(q):
+    """The mean width of an element across its narrow way (q = its corners)."""
+    s = [math.dist(q[k - 1], q[k]) for k in range(len(q))]
+    return min(s[0] + s[2], s[1] + s[3]) / 2.0 if len(q) == 4 else min(s)
+
+
+def worst_corner(q):
+    """How far the worst corner of an element is off square (deg)."""
+    return max(abs(a - 90.0) for a in _corners(q))
+
+
+def bay_price(q):
+    """What the shape of one element costs, in elements (q = its corners): the worst corner off square, and a narrow strip."""
+    return corner_price(worst_corner(q)) + STRIP_COST * max(0.0, 1.0 - width_of(q) / STRIP_WIDE)
+
+
+def shape_costs(xy, quads):
+    """The metrics about bad shapes: what all shapes cost in elements, the elements with a corner over SKEW_BAD off square, the thin strips."""
+    price, bad, thin = 0.0, 0, 0
+    for q in quads:
+        c = [xy[u] for u in q]
+        worst, wide = worst_corner(c), width_of(c)
+        price += corner_price(worst) + STRIP_COST * max(0.0, 1.0 - wide / STRIP_WIDE)
+        bad += worst > SKEW_BAD + ANGLE_TOL
+        thin += wide < STRIP_WIDE
+    return {"shape_price": round(price, 2), "elements_skew_over_45": bad, "thin_strips": thin}
+
+
+LEAN_MAX = 30.0          # deg: a mesh line leaves a slab corner along the slab edge or square to it, or leaning less than this
+LEAN_LEAST = 60.0        # in: a column nearer to the corner than this leaves no room for two lines
+
+
+BIG_HOLE = 565.0         # in: the longest side an element may have. A hole longer than this has a mesh line on its side anyway
+
+
+def slab_corners(domain, turn=CORNER_TURN, small=False):
+    """[(x, y, way of the slab edge before it, way of the edge after it)] of the slab corners (deg), those of a hole longer than BIG_HOLE too. Around a smaller opening one
+    side from each corner to a column of the bay is the mesh with the fewest elements, and those sides may lean (Params.spokes): small = its corners only."""
+    out = []
+    for poly in getattr(domain, "geoms", [domain]):
+        big = [r for r in poly.interiors if max(r.bounds[2] - r.bounds[0], r.bounds[3] - r.bounds[1]) > BIG_HOLE]
+        for ring in [r for r in poly.interiors if r not in big] if small else [poly.exterior, *big]:
+            cs = [c for k, c in enumerate(ring.coords[:-1]) if k == 0 or math.dist(c, ring.coords[k - 1]) > 1.0]
+            for k, p in enumerate(cs):
+                a, b = cs[k - 1], cs[(k + 1) % len(cs)]
+                w, v = (math.degrees(math.atan2(t[1] - s[1], t[0] - s[0])) for s, t in ((a, p), (p, b)))
+                if abs((v - w + 180.0) % 360.0 - 180.0) >= turn:
+                    out.append((p[0], p[1], w, v))
+    return sorted(set(out))
+
+
+def leans(c, corner):
+    """Does a side from the point c to this slab corner (see slab_corners) lean over LEAN_MAX off both slab edges there?"""
+    dx, dy = corner[0] - c[0], corner[1] - c[1]
+    if max(abs(dx), abs(dy)) <= LEAN_LEAST:
+        return False
+    way = math.degrees(math.atan2(dy, dx))
+    return min(min((way - w) % 90.0, (w - way) % 90.0) for w in corner[2:]) > LEAN_MAX
+
+
+LEAN_SIDES = 4           # so many sides a line may have from the slab corner to the column
+
+
+def leaning_lines(xy, sides, cols, corners):
+    """Mesh lines that lean from a slab corner to a column (owner 12-24; the 12 hand meshes have none): both ends are fixed, so no step can put such a line straight,
+    and it makes thin triangles of everything beside it. The line of the column goes straight on to the slab edge and the corner has a line of its own.
+    sides = {(node, node): elements on it}. corners: see slab_corners. A line runs straight on through nodes that are neither. [(node of the corner, node of the column)]"""
+    if not corners or not cols:
+        return []
+    cell = collections.defaultdict(list)
+    for u, q in xy.items():
+        cell[int(q[0] // 4), int(q[1] // 4)].append(u)
+
+    def at(x, y):
+        i, j = int(x // 4), int(y // 4)
+        near = [(math.dist(xy[u], (x, y)), u) for a in (-1, 0, 1) for b in (-1, 0, 1) for u in cell.get((i + a, j + b), ())]
+        return min(near)[1] if near and min(near)[0] <= 1.0 else None
+    corner = {}
+    for c in corners:
+        u = at(c[0], c[1])
+        if u is not None:
+            corner[u] = c
+    column = {at(c["x"], c["y"]) for c in cols} - corner.keys()
+    arms = collections.defaultdict(list)
+    for a, b in sides:
+        arms[a].append(b)
+        arms[b].append(a)
+
+    def on(a, n):
+        """The node after n on the line that comes from a, None when the line ends at n."""
+        es = arms[n]
+        x, y = xy[n]
+        for i, j, _, kind in _pairs_at(tuple((xy[o][0] - x, xy[o][1] - y, sides[(n, o) if n < o else (o, n)] == 1) for o in es)):
+            if kind is not None and a in (es[i], es[j]):
+                return es[j] if es[i] == a else es[i]
+        return None
+    out = set()
+    for c, k in corner.items():
+        for n in arms[c]:
+            was = c
+            for _ in range(LEAN_SIDES):
+                if n is None or n in corner:
+                    break
+                if n in column:
+                    if leans(xy[n], k):
+                        out.add((c, n))
+                    break
+                was, n = n, on(was, n)
+    return sorted(out)
+
+
 def skewed_elements(xy, quads, tol=30.0):
     """Elements with a corner more than tol off 90 deg."""
     n = 0

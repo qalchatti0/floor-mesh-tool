@@ -278,9 +278,20 @@ def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True, flip=Fals
     return {u: v for u, v in xy.items() if u in used}, quads
 
 
-def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=False):
+def _cut_what_opens(xy, quads, near, *a, **k):
+    """cut, without the lines of an opening that stays solid all the same (slanted sides): they would only split the elements around it."""
+    got = cut(xy, quads, near, *a, **k)
+    cells = [Polygon([got[0][u] for u in q]) for q in got[1]]
+    opened = [g for g in near if sum(c.intersection(g).area for c in cells if c.intersects(g)) <= 0.9 * g.area]
+    if len(opened) == len(near):
+        return got
+    return _cut_what_opens(xy, quads, opened, *a, **k) if opened else (dict(xy), [list(q) for q in quads])
+
+
+def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=False, once=False):
     """All openings of the slab: cut them in, then end their lines (app/lanes.py, app/crossturn.py, app/lineturn.py).
-    measure(xy, quads, slab, rim, pairs) -> metrics. flip: see cut. Returns (xy, quads, slab without the openings)."""
+    measure(xy, quads, slab, rim, pairs) -> metrics. flip: see cut. Returns (xy, quads, slab without the openings), or None when once is set and the
+    other order of the sides (flip) gives the same start: then the result is the same too."""
     from . import outline, post
     from .engine import slab_beside
     fixed = _fixed(cols, segs)
@@ -289,15 +300,17 @@ def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=
     ops = [h for g in ops for s in getattr(solid, "geoms", [solid]) for h in ([g] if s.contains(g) else _parts(g.intersection(s)))]
     near = [g for g in sorted(ops, key=lambda g: (g.bounds, g.wkb)) if g.area >= SMALLEST]
     if not near:
-        return xy, quads, solid
+        return None if once else (xy, quads, solid)
     hold = fixed + list(outline._Outline(solid).corners)
+    if once and all(_cut_what_opens(xy, quads, near, hold, segs, None, e, flip) == _cut_what_opens(xy, quads, near, hold, segs, None, e, not flip) for e in (True, False)):
+        return None
     slab = solid.difference(unary_union(near))
     n1, best = len(quads), None
     ol = outline._Outline(slab, slab_beside(p))
     after = fixed + list(ol.corners)
     for edge_moves in (True, False):
         steps = []
-        start = cut(xy, quads, near, hold, segs, steps, edge_moves, flip)
+        start = _cut_what_opens(xy, quads, near, hold, segs, steps, edge_moves, flip)
         if not start[1]:                       # nothing is left of the slab
             return {}, [], slab
         if best is not None and start == best[3]:
@@ -317,7 +330,7 @@ def _parts(g):
 
 
 def _worth(st):
-    """What a mesh costs, in elements: as in the final pick of the tuning, a rule broken weighs more than any element, the fit at the slab edge does not."""
+    """What a mesh costs, in elements: as in the final pick of the tuning, a rule broken weighs more than any element here (the final pick prices most rules instead), the fit at the slab edge does not."""
     from .tune import OUTLINE_COST
     prof = st["profile"]
     edge = prof.get("outline_gap", 0) + prof.get("outline_over", 0)
@@ -340,8 +353,8 @@ def _settle(start, near, hold, cols, segs, p, measure, slab, rim, fewer, ol):
             xy, quads, cur, _, _ = crossturn.merge_rows(xy, quads, hold, segs, p, judge, cur, fewer, ol)
             xy, quads, cur = _drop_lines(xy, quads, hold, segs, judge, cur, fewer)
             xy, quads, cur, _, _, _ = lanes.run(xy, quads, hold, segs, p, judge, cur, fewer, ol, tries=LANES, cols=cols)
-            xy, quads, cur, _, _, _ = crossturn.run(xy, quads, hold, segs, p, judge, cur, fewer, ol)
-            xy, quads, cur, _, _, _ = lineturn.run(xy, quads, hold, segs, p, judge, cur, fewer)
+            xy, quads, cur, _, _, _ = crossturn.run(xy, quads, hold, segs, p, judge, cur, fewer, ol, cols)
+            xy, quads, cur, _, _, _ = lineturn.run(xy, quads, hold, segs, p, judge, cur, fewer, cols)
             if len(quads) == n:
                 break
         if not clean or not measure(xy, quads, slab, rim, True).get("overlapping_elements", 0):
@@ -375,7 +388,7 @@ def _node_at(xy, quads, at):
             two = [[c, u, v, e], [u, d, g, v]]
             q = quads[i]
             els += two if q[(q.index(c) + 1) % 4] == d else [t[::-1] for t in two]
-        return pts, els, mids[0]
+        return None if _fold(pts, els, set(mids)) else (pts, els, mids[0])
     return None
 
 
@@ -478,27 +491,27 @@ def solid_floor(floor):
     return {**floor, "openings": []}
 
 
-def finish(floor, p, r, grid=False, flip=False):
+def finish(floor, p, r, grid=False, flip=False, once=False):
     """r = the result for the solid floor (made with keep_target). The same kind of result with floor["openings"] cut out. grid: they are cut into the grid that
-    mesh was made from (r["plain"], before its lines were ended), not into the finished mesh. flip: see cut."""
+    mesh was made from (r["plain"], before its lines were ended), not into the finished mesh. flip: see cut. once: see run (None = the same as with the other flip)."""
     from shapely import from_wkb
     from shapely.prepared import prep
-    from . import outline, post
-    from .engine import _parent_of, _rejected, _suggest_exclusions, measure_mesh, slab_beside
+    from . import outline, post, reshape
+    from .engine import _parent_of, _rejected, _suggest_exclusions, column_key, measure_mesh, segment_key, shell_key, slab_beside
     from .openings import opening_polys, pieces
     from .shape_metrics import Kept
     if r["status"] != "SUCCEEDED":
         return r
     pts = {q["uid"]: (float(q["x"]), float(q["y"])) for q in floor["points"]}
     shells = []
-    for sh in sorted(floor["shells"], key=lambda q: str(q["uid"])):
+    for sh in sorted(floor["shells"], key=shell_key(pts)):
         c = [pts[u] for u in (sh.get("vertices") or sh.get("corners")) if u in pts]
         if sh.get("section") not in p.exclude_sections and len(c) >= 3 and Polygon(c).buffer(0).area > 0:
             q = Polygon(c).buffer(0)
             shells.append({"rec": sh, "poly": q, "prep": prep(q)})
     ex = {str(u) for u in p.exclude_column_uids}
-    cols = sorted((c for c in floor.get("plan_columns", []) if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in ex), key=lambda c: str(c["uid"]))
-    segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+    cols = sorted((c for c in floor.get("plan_columns", []) if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in ex), key=column_key)
+    segs = sorted(floor.get("plan_segments", []), key=segment_key)
     solid, target = from_wkb(r["target"]["slab"]), from_wkb(r["target"]["wkb"])
     bare = solid.difference(target)                       # grown openings and empty cores: solid slab that is left without mesh on purpose
     cores = post.find_cores(segs, solid, cols)
@@ -523,7 +536,10 @@ def finish(floor, p, r, grid=False, flip=False):
         at = [xy[u] for u in first]
         xy, quads = r["plain"]
         first = {u for u, q in xy.items() if any(math.dist(q, h) <= 0.01 for h in at)}
-    xy, quads, slab = run(xy, quads, solid, ops, cols, segs, p, measure, rim, log, flip)
+    got = run(xy, quads, solid, ops, cols, segs, p, measure, rim, log, flip, once)
+    if got is None:
+        return None
+    xy, quads, slab = got
     goal = goal_of(slab)
     if not quads or goal.area < SMALLEST:
         return _rejected("the openings take away the whole slab: untick some of them")
@@ -539,6 +555,9 @@ def finish(floor, p, r, grid=False, flip=False):
         ol, st = outline._Outline(slab, slab_beside(p)), judge(xy, quads)
         for poly in sorted(ops, key=lambda g: (g.bounds, g.wkb)):          # again, now that the mesh edge has settled
             xy, quads, st = _sides_and_corners(xy, quads, poly, slab, hold, segs, judge, st, ol)
+        judge, no_worse = post.keep_out(judge, xy, quads, slab, slab_beside(p))
+        xy, quads, st, _, became = reshape.run(xy, quads, hold, segs, p, judge, judge(xy, quads), no_worse, ol, cols)
+        original = {became.get(u, u) for u in original}
     xy, quads, ids = post.compact(xy, quads)
     original = {ids[u] for u in original if u in ids}
     n_pre = len(warnings)                                 # what comes after this is measured again when the slabs of a floor are joined

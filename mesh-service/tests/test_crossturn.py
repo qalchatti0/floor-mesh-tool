@@ -205,11 +205,12 @@ def test_a_near_tie_between_meshes_that_break_a_rule_goes_to_the_cleaner_one():
     edge = lambda n, over, **k: {**base, "element_count": n, "outline_over_pct": over, **k}
     a, b = edge(300, 0.50), edge(301, 0.48)
     ra, rb = finalist_rank(a, p), finalist_rank(b, p)
-    assert ra != rb and abs(ra[3] - rb[3]) <= 0.01 * min(ra[3], rb[3])
+    assert ra != rb and abs(ra[-1] - rb[-1]) <= 0.01 * min(ra[-1], rb[-1])
     assert best_first([a, b], p) == best_first([b, a], p)[::-1] == [0, 1]                        # the fewer elements, in whatever order they come
     thin = edge(299, 0.0501, elements_aspect_over_15=1)
-    near = edge(int(finalist_rank(thin, p)[3]) - 2, 0.0501)
-    assert finalist_rank(near, p)[3] > 0 and best_first([thin, near], p)[0] == 1                 # a rule broken inside the mesh weighs more than elements
+    at_edge = finalist_rank(edge(100, 0.0501), p)[-1] - 100                                       # what the overhang costs in both
+    near = edge(int(finalist_rank(thin, p)[-1] - at_edge) + 2, 0.0501)                           # two elements worse: a near tie
+    assert finalist_rank(near, p)[-1] > 0 and best_first([thin, near], p)[0] == 1                 # a rule broken inside the mesh weighs more than elements
     one, two = edge(300, 0.0501, split_bays=1), edge(299, 0.0501, split_bays=2)
     assert best_first([two, one], p)[0] == 1                                                     # one element per bay comes before one element less
     far = edge(200, 0.0501)

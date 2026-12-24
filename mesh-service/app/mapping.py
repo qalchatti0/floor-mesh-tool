@@ -29,7 +29,7 @@ from shapely.prepared import prep
 
 from . import post
 from .openings import pieces, slab_domain
-from .engine import ENGINE_VERSION, Params, _parent_of, measure_mesh, real_openings
+from .engine import ENGINE_VERSION, Params, _parent_of, column_key, measure_mesh, real_openings, segment_key, shell_key
 from .tune import broken_profile, hard_checks
 
 LAYOUT_TOL = 0.5      # in: how far two levels may differ and still count as the same layout
@@ -44,7 +44,7 @@ def _slab_parts(floor, exclude_sections=(), p=None, cols=(), segs=(), notes=None
     """The slab polygons (same reading as the engine) and their union without the openings (app/openings.py; with p, opening_snap counts too). Returns (shells, domain); shells is [] when there is no slab."""
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     shells = []
-    for sh in sorted(floor["shells"], key=lambda r: str(r["uid"])):
+    for sh in sorted(floor["shells"], key=shell_key(pts)):
         if sh.get("section") in exclude_sections:
             continue
         xy = [pts[u] for u in (sh.get("vertices") or sh.get("corners") or []) if u in pts]
@@ -273,8 +273,8 @@ def _measure(xy, quads, floor, p, original, excluded_uids=(), parents=True):
     """measure_mesh on one floor. Returns (measure_mesh result, warnings, the slab records, which openings are open)."""
     cols = sorted((c for c in floor.get("plan_columns", [])
                    if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in excluded_uids),
-                  key=lambda c: str(c["uid"]))
-    segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+                  key=column_key)
+    segs = sorted(floor.get("plan_segments", []), key=segment_key)
     warnings: list = []
     shells, domain = _slab_parts(floor, p.exclude_sections, p, cols, segs, warnings)
     cores = post.find_cores(segs, domain, cols)

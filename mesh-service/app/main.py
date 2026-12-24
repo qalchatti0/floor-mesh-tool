@@ -15,7 +15,7 @@ from . import runjob
 from .engine import ENGINE_VERSION, Params, mesh_floor
 from .mapping import layout_compare, map_mesh
 from .models import LayoutRequest, MapRequest, MeshRequest
-from .tune import auto_tune, hard_checks
+from .tune import auto_tune, broken_rules
 
 app = FastAPI(title="Floor Mesh Service", version=ENGINE_VERSION)
 
@@ -33,7 +33,7 @@ def build(floor: dict, pr: dict, auto: bool) -> dict:
     if "params" in result:
         result["params"].update({k: pr[k] for k in ("mesh_core_slab", "edge_max_side", "min_strip")})
     if result.get("status") == "SUCCEEDED":          # the rules this mesh breaks, in words, for the run report
-        result["metrics"]["broken_rules"] = hard_checks(result["metrics"], params)
+        result["metrics"]["broken_rules"] = broken_rules(result["metrics"], params)
     return result
 
 
@@ -59,5 +59,5 @@ def map_(req: MapRequest):
     params = Params(**req.params.model_dump())
     result = map_mesh(req.source_mesh.model_dump(), req.source_floor.model_dump(), req.target_floor.model_dump(), params)
     if result.get("status") == "SUCCEEDED":
-        result["metrics"]["broken_rules"] = hard_checks(result["metrics"], params)
+        result["metrics"]["broken_rules"] = broken_rules(result["metrics"], params)
     return result

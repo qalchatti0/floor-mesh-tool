@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -256,7 +257,7 @@ def test_both_ways_start_from_the_same_mesh_also_after_an_opening_is_cut(monkeyp
     got = mesh_floor(floor, p)
     assert got["nodes"] == want["nodes"] and got["elements"] == want["elements"] and got.get("post") == want.get("post")
     assert any(type(w) is list for w in given) and None in given
-    assert len(seen) == (5 if hs else 1) and all("split_bays" in m and "skewed_elements" in m for ms in seen for m in ms)          # the solid mesh and its four cuts
+    assert len(seen) == (6 if hs else 1) and all("split_bays" in m and "skewed_elements" in m for ms in seen for m in ms)          # the solid mesh, its four cuts and the one with Params.spokes
 
 
 def test_a_mesh_with_no_lane_passed_over_is_finished_once(monkeypatch):
@@ -349,30 +350,32 @@ def test_the_mesh_is_picked_after_the_openings_are_cut(monkeypatch):
     base = Params(target_size=300, snap_tol=100, wall_snap_tol=20)
     metrics = mesh_floor(floor_grid(), base)["metrics"]
     solids = [{"id": k, **({} if k == 2 else {"plain": ({}, [])})} for k in range(4)]          # solid 2 has no grid, solid 3 is one too many
-    count = {(0, False, False): 90, (0, True, True): 80, (1, True, False): 50, (2, False, True): 70}
+    count = {(0, False, False, False): 90, (0, True, True, False): 80, (1, True, False, False): 50, (2, False, True, False): 70, (2, False, False, True): 60}
     jobs = []
 
     def fake(todo, *a, **k):
         jobs.extend(todo)
         out = []
-        for _, _, _, s, from_grid, flip in todo:
-            way = (s["id"], from_grid, flip)
-            ok = way != (0, False, True)                        # one cut fails
+        for _, _, q, s, from_grid, flip in todo:
+            way = (s["id"], from_grid, flip, q.spokes)
+            ok = way != (0, False, True, False)                 # one cut fails
             out.append({"status": "SUCCEEDED" if ok else "REJECTED", "way": way, "metrics": {**metrics, "element_count": count.get(way, 100) if ok else 1}})
         return out
     monkeypatch.setattr(tune, "_do_many", fake)
     floor = with_holes(hole(690, 690, 810, 810))
     got = cut_openings(floor, base, solids)
-    ways = [(k, g, fl) for k in range(CUT_BEST) for g in ((False,) if k == 2 else (False, True)) for fl in (False, True)]
-    assert [(j[3]["id"], j[4], j[5]) for j in jobs] == ways
-    assert all(j[0] == "cut" and j[1] is floor and j[2] is base for j in jobs)
-    good = [w for w in ways if w != (0, False, True)]
+    ways = [(k, g, fl, False) for k in range(CUT_BEST) for g in ((False,) if k == 2 else (False, True)) for fl in (False, True)]
+    n = len(ways)
+    ways += [(k, False, False, True) for k in range(CUT_BEST)]          # 12-24: every mesh once more with Params.spokes
+    assert [(j[3]["id"], j[4], j[5], j[2].spokes) for j in jobs] == ways
+    assert all(j[0] == "cut" and j[1] is floor for j in jobs) and all(j[2] is base for j in jobs[:n]) and all(j[2] == replace(base, spokes=True) for j in jobs[n:])
+    good = [w for w in ways if w != (0, False, True, False)]
     order = best_first([{**metrics, "element_count": count.get(w, 100)} for w in good], base)
-    assert [(k, g, fl) for _, k, g, fl in got] == [good[i] for i in order]
-    assert got[0][1:] == (1, True, False) and got[0][0]["way"] == (1, True, False)
+    assert [g[1:] for g in got] == [good[i] for i in order]
+    assert got[0][1:] == (1, True, False, False) == got[0][0]["way"] and got[1][1:] == (2, False, False, True) == got[1][0]["way"]
 
     monkeypatch.setattr(tune, "_do_many", lambda todo, *a, **k: [{"status": "REJECTED", "n": i} for i in range(len(todo))])
-    assert cut_openings(floor, base, solids) == [({"status": "REJECTED", "n": 0}, 0, False, False)]
+    assert cut_openings(floor, base, solids) == [({"status": "REJECTED", "n": 0}, 0, False, False, False)]
 
 
 def test_one_worker_or_several_give_the_same_mesh(monkeypatch, caplog):

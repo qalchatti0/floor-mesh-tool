@@ -40,10 +40,10 @@ def _true(xy):
 
 
 def outlines(floor) -> list:
-    """[(uid, outline, how far a corner went in in)] in the order of the uids. The outline is the drawn one with its almost straight sides put straight; it
+    """[(uid, outline, how far a corner went in in)] in the order of where they are. The outline is the drawn one with its almost straight sides put straight; it
     stays as drawn where that would not contain the drawn one. An outline that touches itself gives one entry per part."""
     out = []
-    for o in sorted(floor.get("openings") or [], key=lambda r: str(r["uid"])):
+    for o in sorted(floor.get("openings") or [], key=lambda r: (sorted((float(q[0]), float(q[1])) for q in r["vertices"]), str(r["uid"]))):
         xy = [(float(q[0]), float(q[1])) for q in o["vertices"]]
         if len(xy) < 3:
             continue

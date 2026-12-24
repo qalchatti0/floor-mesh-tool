@@ -31,6 +31,9 @@ BEND_COST = 2        # a visible bend (30 to 45 deg) must buy more than this man
 END_COST = 1         # a line that ends inside the mesh must buy more than this many: the node there has three sides and always bends, and the hand meshes end lines too
 SAME_WAY = 0.035     # rise over run: two pieces of wall this close to one direction are one straight wall
 TRIES = 12           # candidates judged per round, the largest saving first
+WHOLE_BAY = 3        # Params.spokes: elements a bay that becomes one element counts for in worth, else tune.SPLIT_COST. With that the first such move wins over all others,
+                     # and a small opening in the middle of a bay ended with 40 elements and 5 split bays instead of 33 and none
+BEST_OF = 3          # of the first moves the judge accepts this many are weighed against each other (worth); the best one goes first
 
 
 def _edges(quads):
@@ -117,6 +120,19 @@ def pays(saved, xy, quads, was_xy, was_quads):
     """Is it worth it to save this many elements for the bends and line ends of the new mesh?"""
     (b1, e1), (b0, e0) = _bends_and_ends(xy, quads), _bends_and_ends(was_xy, was_quads)
     return saved > BEND_COST * max(0, b1 - b0) + END_COST * max(0, e1 - e0)
+
+
+def worth(saved, xy, quads, was_xy, was_quads, cols=(), spokes=False):
+    """What an accepted move is worth, in elements and in the prices of the final pick (tune.py): the elements saved, less new bends and line ends and what the
+    shapes cost more, and the column bays that become one element. It puts moves in order; whether a move is accepted is for pays and the judge."""
+    from . import shape_metrics as sm
+    from .tune import SPLIT_COST
+    whole_bay = WHOLE_BAY if spokes else SPLIT_COST
+    (b1, e1), (b0, e0) = _bends_and_ends(xy, quads), _bends_and_ends(was_xy, was_quads)
+    now, was = ({tuple(sorted(P[u] for u in q)): [P[u] for u in q] for q in els} for P, els in ((xy, quads), (was_xy, was_quads)))
+    shapes = sum(sm.bay_price(now[k]) for k in sorted(now.keys() - was.keys())) - sum(sm.bay_price(was[k]) for k in sorted(was.keys() - now.keys()))
+    whole = sm.split_bays(was_xy, was_quads, cols)[0] - sm.split_bays(xy, quads, cols)[0] if cols else 0
+    return round(saved - BEND_COST * (b1 - b0) - END_COST * (e1 - e0) - shapes + whole_bay * whole, 3)
 
 
 def new_bends(xy, quads, was_xy, was_quads):
@@ -251,7 +267,7 @@ def _candidates(xy, quads, keep, on_wall, limit_in, limit_edge):
     return sorted(out, key=lambda t: t[:3])
 
 
-def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
+def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, cols=()):
     """Returns (xy, quads, judgement, turns made, elements saved, ids of the turning nodes X still in the mesh). keep_pts = points whose nodes must stay (columns, wall ends, slab corners)."""
     xy, quads = dict(xy), [list(q) for q in quads]
     turns, n0, refused, at = 0, len(quads), set(), set()
@@ -262,7 +278,7 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
         def on_wall(a, b):
             return bool(on[a] & on[b])
         done = False
-        tried = 0
+        tried, found = 0, []
         for neg, _, _, s, nxy, nq in _candidates(xy, quads, keep, on_wall, p.max_side, p.edge_max_side):
             sig = (round(xy[s][0], 1), round(xy[s][1], 1), neg, round(sum(v[0] for v in nxy.values()), 1), round(sum(v[1] for v in nxy.values()), 1), len(nq))
             if sig in refused:
@@ -274,11 +290,16 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse):
             nxy = {u: v for u, v in nxy.items() if u in used}
             st = ask(judge, nxy, nq, cur)
             if no_worse(st, cur) and pays(-neg, nxy, nq, xy, quads):
-                at = (at & set(xy) & used) | {max(nxy)}           # X has the highest number; an earlier X may be gone with a later turn
-                xy, quads, cur, done = nxy, nq, st, True
-                turns += 1
-                break
+                found.append((-worth(-neg, nxy, nq, xy, quads, cols, p.spokes), len(found), nxy, nq, st, used))
+                if len(found) >= BEST_OF:
+                    break
+                continue
             refused.add(sig)
+        if found:
+            _, _, nxy, nq, st, used = min(found, key=lambda t: t[:2])
+            at = (at & set(xy) & used) | {max(nxy)}           # X has the highest number; an earlier X may be gone with a later turn
+            xy, quads, cur, done = nxy, nq, st, True
+            turns += 1
         if not done:
             if tried > TRIES:
                 continue             # the next ones in line
