@@ -1,0 +1,4 @@
+-r ../mesh-service/requirements.txt
+access-parser>=0.0.6
+openpyxl>=3.1
+playwright>=1.45
