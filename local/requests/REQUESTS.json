@@ -89,10 +89,10 @@
       "ask": "Same mesh as mesh-service, node for node, on every floor in fixtures/",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
-      "guard": "",
-      "answer": "",
-      "closed": ""
+      "status": "closed",
+      "guard": "test:tests/proof.py",
+      "answer": "26 floors same, none different (fixed density); 3 small floors same with the density search",
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ008",

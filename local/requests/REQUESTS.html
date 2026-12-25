@@ -46,16 +46,16 @@ tr.area th{position:static}.wrap{max-width:none;padding:0}tr{break-inside:avoid}
 <h1>floor mesh local tool requests</h1>
 <div class="sub">Tool floor mesh local tool - generated 2026-12-25 from REQUESTS.json by request_list.py - 13 requests, none are ever deleted.</div>
 <div class="counts">
-<div class="cnt"><b>1</b>open</div>
+<div class="cnt"><b>0</b>open</div>
 <div class="cnt"><b>2</b>question</div>
 <div class="cnt"><b>0</b>in-progress</div>
-<div class="cnt"><b>10</b>closed</div>
+<div class="cnt"><b>11</b>closed</div>
 <div class="cnt"><b>0</b>dropped</div>
-<div class="cnt"><b>0 / 3</b>to do: opus / sonnet</div></div>
-<div><b>10 of 13 closed (77%)</b><span class="note"> (dropped items are left out of the total)</span></div>
-<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="77"><i style="width:76.9%"></i></div>
+<div class="cnt"><b>0 / 2</b>to do: opus / sonnet</div></div>
+<div><b>11 of 13 closed (85%)</b><span class="note"> (dropped items are left out of the total)</span></div>
+<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="85"><i style="width:84.6%"></i></div>
 <div class="tools">
-<div class="row"><span class="lab">Status</span><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="open">open (1)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="question">question (2)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="in-progress">in-progress (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="closed">closed (10)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="dropped">dropped (0)</button></div>
+<div class="row"><span class="lab">Status</span><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="open">open (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="question">question (2)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="in-progress">in-progress (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="closed">closed (11)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="dropped">dropped (0)</button></div>
 <div class="row"><span class="lab">Area</span><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="server">server (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="page">page (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="parsers">parsers (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="columns">columns (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="settings">settings (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="project">project (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="proof">proof (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="edits">edits (6)</button></div>
 <div class="row"><span class="lab">Model</span><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="opus">opus (0)</button><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="sonnet">sonnet (13)</button></div>
 <div class="row"><span class="lab">Search</span><input type="search" id="q" placeholder="id, words, guard..." aria-label="Search requests"><span id="shown" class="note"></span></div></div>
@@ -121,14 +121,14 @@ tr.area th{position:static}.wrap{max-width:none;padding:0}tr{break-inside:avoid}
 <td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ006" aria-label="Reviewed RQ006"></td></tr>
 <tr class="area" data-area="proof"><th colspan="9">proof (1)</th></tr>
-<tr class="item open" data-status="open" data-area="proof" data-model="sonnet" data-text="rq007 2026-12-25 proof same mesh as mesh-service, node for node, on every floor in fixtures/      sonnet open">
+<tr class="item closed" data-status="closed" data-area="proof" data-model="sonnet" data-text="rq007 2026-12-25 proof same mesh as mesh-service, node for node, on every floor in fixtures/  26 floors same, none different (fixed density); 3 small floors same with the density search test:tests/proof.py 2026-12-25  sonnet closed">
 <td class="id nw"><b>RQ007</b></td>
 <td class="nw">2026-12-25</td><td>proof</td>
-<td class="ask">Same mesh as mesh-service, node for node, on every floor in fixtures/</td>
+<td class="ask">Same mesh as mesh-service, node for node, on every floor in fixtures/<div class="note"><b>Answer:</b> 26 floors same, none different (fixed density); 3 small floors same with the density search</div></td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
-<td><div><span class="g-none">–</span></div></td>
-<td></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/proof.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ007" aria-label="Reviewed RQ007"></td></tr>
 <tr class="area" data-area="edits"><th colspan="9">edits (6)</th></tr>
 <tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq008 2026-12-25 edits align a row of nodes (pick by node, window or whole floor; three target lines; preview)   test:tests/test_edits.py 2026-12-25  sonnet closed">
