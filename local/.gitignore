@@ -1,0 +1,4 @@
+Projects/
+__pycache__/
+tests/data/
+tests/last_run.txt
