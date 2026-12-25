@@ -28,7 +28,8 @@ def crooked(dy=20):
 def test_align_three_ways_of_picking(how):
     fl, m = plain(), crooked()
     kw = {"node": {"node": node(m, 0, 300)}, "window": {"window": (-10, 280, 1210, 330)}, "floor": {}}[how]
-    got, now, was = judge(fl, m, align.candidates(fl, m, axis="y", tol=30, **kw))
+    got, now, was, _, skipped = align.apply(fl, m, axis="y", tol=30, **kw)
+    assert skipped == []
     assert len({round(y, 2) for _, y in got.xy.values() if 250 < y < 350}) == 1
     assert now["broken"] == {}
 
@@ -36,13 +37,13 @@ def test_align_three_ways_of_picking(how):
 def test_align_to_the_fixed_node_the_clicked_node_or_a_typed_value():
     fl = plain(cols=[(600, 300)])
     m = crooked()
-    got = align.candidates(fl, m, axis="y", tol=30, node=node(m, 0, 300))[0]
+    got = align.apply(fl, m, axis="y", tol=30, node=node(m, 0, 300))[0]
     assert rows(got) == YS                                              # the column is the fixed node
     fl = plain()
     at = node(m, 300, 320)
-    got = align.candidates(fl, m, axis="y", tol=30, node=node(m, 0, 300), target="node", at=at)[0]
+    got = align.apply(fl, m, axis="y", tol=30, node=node(m, 0, 300), target="node", at=at)[0]
     assert rows(got) == [0, 320, 600, 900]
-    got = align.candidates(fl, m, axis="y", tol=30, node=node(m, 0, 300), target="value", value=310)[0]
+    got = align.apply(fl, m, axis="y", tol=30, node=node(m, 0, 300), target="value", value=310)[0]
     assert rows(got) == [0, 310, 600, 900]
 
 
@@ -51,7 +52,7 @@ def test_two_fixed_nodes_at_different_y_the_free_ones_go_straight_between_them()
     for x, y in ((0, 300), (300, 330), (600, 300), (900, 310), (1200, 324)):
         m.xy[node(m, x, 300)] = (x, y)
     fl = plain(cols=[(0, 300), (1200, 324)])
-    got = align.candidates(fl, m, axis="y", tol=40, node=node(m, 0, 300))[0]
+    got = align.apply(fl, m, axis="y", tol=40, node=node(m, 0, 300))[0]
     assert [round(got.xy[node(m, x, y)][1], 2) for x, y in ((300, 330), (600, 300), (900, 310))] == [306, 312, 318]
 
 
@@ -61,11 +62,24 @@ def test_align_shows_the_moves_first_and_refuses_an_edit_that_breaks_a_rule():
     moves = align.plan(fl, m, axis="y", tol=30, node=node(m, 0, 300), target="value", value=300)
     assert moves and m.xy == crooked().xy                               # planning moves nothing
     assert all(u != node(m, 300, 320) for u, _, _ in moves)             # a column does not move
+    small = grid([0, 560, 1120], [0, 300, 600])
     with pytest.raises(Refused, match="side|corner|element"):
-        judge(fl, grid([0, 560, 1120], [0, 300, 600]), align.candidates(plain(w=1120, h=600), grid([0, 560, 1120], [0, 300, 600]),
-              axis="x", tol=600, node=node(grid([0, 560, 1120], [0, 300, 600]), 560, 300), target="value", value=20))
+        align.apply(plain(w=1120, h=600), small, axis="x", tol=600, node=node(small, 560, 300), target="value", value=20)
     with pytest.raises(Refused, match="nothing to move"):
-        align.candidates(fl, grid(XS, YS), axis="y", tol=5)
+        align.apply(fl, grid(XS, YS), axis="y", tol=5)
+
+
+def test_fb005_a_row_that_breaks_a_rule_is_left_and_the_rest_move():
+    m = grid(XS, [0, 300, 860, 1200])
+    for x in (300, 900):
+        m.xy[node(m, x, 300)] = (x, 320)
+    m.xy[node(m, 0, 860)] = (0, 880)                    # a column holds it: the whole row up there would pass 565 in
+    fl = plain(h=1200, cols=[(0, 880)])
+    got, now, was, moves, skipped = align.apply(fl, m, axis="y", tol=30)
+    assert [row for row, _ in skipped] == ["y 860"] and "565" in skipped[0][1]
+    assert moves and all(abs(a[1] - 310) < 15 for _, a, _ in moves)
+    assert len({round(y, 2) for _, y in got.xy.values() if 250 < y < 350}) == 1
+    print("\nPASS FB005")
 
 
 def side_of(m, i, x, y):

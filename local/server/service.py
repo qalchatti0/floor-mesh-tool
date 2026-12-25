@@ -24,7 +24,7 @@ lock = threading.RLock()               # project files are written by one thread
 SUSPECT = re.compile(r"driftrecorder|dummy", re.I)
 DEFAULTS = {"auto_tune": True, "column_source": None, "target_size": 400, "snap_tol": 150, "wall_snap_tol": 40,
             "opening_growth": 0, "opening_snap": 0, "mesh_core_slab": True, "edge_max_side": 565, "min_strip": 200,
-            "exclude_slab_sections": [], "slab_edge_tol": 12, "column_choices": {},
+            "exclude_slab_sections": [], "mesh_dummy_sections": [], "slab_edge_tol": 12, "column_choices": {},
             "job": "", "title": "", "export_dir": ""}
 LIMITS = {"opening_growth": (0, 20, "percent"), "opening_snap": (0, 60, "inches"), "edge_max_side": (300, 1000, "inches"),
           "min_strip": (50, 400, "inches"), "slab_edge_tol": (0, 120, "inches")}
@@ -45,6 +45,16 @@ def _number(k, v):
 
 
 # ---- settings -----------------------------------------------------------------------------------------------------
+def is_dummy_slab(section) -> bool:
+    return "dummy" in str(section or "").lower()
+
+
+def slabs_left_out(s: dict, floor: dict) -> list:
+    """The slab types of this level that are not meshed: the ones unticked, and every Dummy type that was not ticked in."""
+    dummy = {str(x["section"]) for x in floor["shells"] if is_dummy_slab(x.get("section"))} - set(s["mesh_dummy_sections"])
+    return sorted(set(s["exclude_slab_sections"]) | dummy)
+
+
 def settings(p: Project) -> dict:
     return {**DEFAULTS, **p.meta().get("settings", {})}
 
@@ -62,7 +72,7 @@ def set_settings(p: Project, changes: dict) -> dict:
             elif k == "column_source":
                 if v not in (None, "GRAVITY", "P3D"):
                     raise Refused("column_source must be GRAVITY or P3D")
-            elif k == "exclude_slab_sections":
+            elif k in ("exclude_slab_sections", "mesh_dummy_sections"):
                 if not isinstance(v, list):
                     raise Refused(f"{k} must be a list")
                 v = sorted({str(x) for x in v})
@@ -306,13 +316,13 @@ def _record_openings(params: dict, record, result: dict) -> dict:
     return {**rest, "openings": {**record, "partly": o.get("partly") or [], "not_cut": o.get("not_cut") or []}}
 
 
-def request_params(p: Project, req: dict):
+def request_params(p: Project, req: dict, floor: dict):
     """(MeshParams as a dict, auto, extras recorded on the run). Settings, overridden by the request."""
     s = settings(p)
     get = lambda k: req[k] if k in req and req[k] not in (None, "") else s[k]
     values = {k: _number(k, get(k)) for k in ("target_size", "snap_tol", "wall_snap_tol", "opening_growth", "opening_snap", "edge_max_side", "min_strip")}
     values["mesh_core_slab"] = bool(get("mesh_core_slab"))
-    values["exclude_sections"] = [str(x) for x in s["exclude_slab_sections"]]
+    values["exclude_sections"] = slabs_left_out(s, floor)
     name = eng.edge_tol_name()
     if name:
         values[name] = s["slab_edge_tol"]
@@ -329,7 +339,7 @@ def request_params(p: Project, req: dict):
 def prepare(p: Project, floor_id, req: dict) -> dict:
     """Everything about a requested run that can be refused, checked before any work starts."""
     stored = p.floor(floor_id)
-    values, auto = request_params(p, req)
+    values, auto = request_params(p, req, stored)
     parent = req.get("parent_run_id")
     if parent:
         if p.floor_of_run(parent) != int(floor_id):
@@ -528,6 +538,7 @@ def _map_pair(p: Project, floor_id, run_id):
     params = dict(source.get("params") or {})
     found = suspects(with_cols, cols or "GRAVITY", settings(p)["column_choices"])
     params["exclude_column_uids"] = [c["uid"] for c in found if c["remove"]]
+    params["exclude_sections"] = sorted(set(params.get("exclude_sections") or []) | set(slabs_left_out(settings(p), floor_b)))
     return source_fid, source, floor_a, floor_b, params, columns, solid, record, found
 
 

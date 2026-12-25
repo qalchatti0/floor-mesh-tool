@@ -14,7 +14,7 @@ function editPrompt(){
   const e = MT.edit;
   if(e.op === 'split') return 'Split: click an element near the side the new line is to cross.';
   if(e.op === 'merge') return `Merge: click elements side by side (${e.elements.length} picked), then Apply {Enter}.`;
-  if(e.moves) return `Align: ${e.moves.length} node(s) would move.`;
+  if(e.moves) return `Align: ${e.moves.length} node(s) would move.` + (e.skipped.length ? ` ${e.skipped.length} row(s) left: ${e.skipped[0].row}, ${e.skipped[0].why}.` : '');
   if(EDIT_OPT.pick === 'node' && e.node == null) return 'Align: click a node of the row.';
   if(EDIT_OPT.pick === 'window' && !e.window) return 'Align: drag a window over the nodes.';
   if(EDIT_OPT.target === 'node' && e.at == null) return 'Align: click the node to align to.';
@@ -50,7 +50,7 @@ async function editAccept(){
   if(e.moves) return editApply(alignSpec());
   const r = await api('edit/preview', {run_id:MT.run.id, spec:alignSpec()}); if(!r) return;
   if(r.refused){ editDiscard(); return say('Not moved: ' + r.refused, true); }
-  e.moves = r.moves; editBar(); plan();
+  e.moves = r.moves; e.skipped = r.skipped; editBar(); plan();
 }
 async function editApply(spec){
   const r = await api('edit/apply', {run_id:MT.run.id, spec}, true); if(!r) return;

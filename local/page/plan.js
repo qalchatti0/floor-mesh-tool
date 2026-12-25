@@ -1,8 +1,14 @@
 /* plan.js - the drawing: slab, openings, walls, beams, columns, mesh, line edits. World units are inches; SVG y is down, so y is negated. */
 const PALETTE = ['#cfe3f7','#f7e0c8','#d6f0d2','#efd5ef','#f5f0c4','#d3ecec','#f2d4d4','#e0dcf5'];
+const isDummy = s => /dummy/i.test(s || '');
+/* the slab types of this level that are not meshed: unticked ones, and every Dummy type not ticked in (as the server does it) */
+function slabsLeftOut(floor){
+  const s = MT.project.settings;
+  return new Set([...s.exclude_slab_sections, ...floor.shells.map(x => x.section).filter(n => isDummy(n) && !s.mesh_dummy_sections.includes(n))]);
+}
 function sectionColour(s){ let h = 0; for(const c of String(s || '')) h = (h*31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
 let cad = null;
-const LAYERS = [['shells','Slab'],['openings','Openings'],['walls','Walls'],['beams','Beams'],['columns','Columns'],['leftout','Left Out'],['mesh','Mesh']];
+const LAYERS = [['shells','Slab'],['offslab','Slab Not Meshed'],['openings','Openings'],['walls','Walls'],['beams','Beams'],['columns','Columns'],['leftout','Left Out'],['mesh','Mesh']];
 
 function layerBar(){
   const b = $('mtLayers'); b.innerHTML = '';
@@ -28,8 +34,8 @@ function plan(fit){
   if(!v){ svg.innerHTML = ''; return; }
   const f = v.floor, run = MT.run, on = MT.layers, L = [];
   const at = {}; f.points.forEach(p => at[p.uid] = p);
-  const off = new Set(MT.project.settings.exclude_slab_sections);
-  if(on.shells) f.shells.forEach(s => L.push(`<polygon class="slab${off.has(s.section) ? ' off' : ''}" style="fill:${sectionColour(s.section)}" points="${s.vertices.map(u => P(at[u].x, at[u].y)).join(' ')}" data-tip="${esc('Slab ' + (s.label || s.uid) + ' · ' + (s.section || 'no section') + (s.diaphragm ? ' · ' + s.diaphragm : '') + (off.has(s.section) ? ' · not meshed' : ''))}"/>`));
+  const off = slabsLeftOut(f);
+  if(on.shells) f.shells.forEach(s => (off.has(s.section) && !on.offslab) || L.push(`<polygon class="slab${off.has(s.section) ? ' off' : ''}" style="fill:${sectionColour(s.section)}" points="${s.vertices.map(u => P(at[u].x, at[u].y)).join(' ')}" data-tip="${esc('Slab ' + (s.label || s.uid) + ' · ' + (s.section || 'no section') + (s.diaphragm ? ' · ' + s.diaphragm : '') + (off.has(s.section) ? ' · not meshed' : ''))}"/>`));
   if(on.openings && v.opening_list) v.opening_list.openings.forEach(o => L.push(`<polygon class="op${MT.ticked.includes(o.uid) ? ' cut' : ''}" data-op="${esc(o.uid)}" points="${o.vertices.map(p => P(p[0], p[1])).join(' ')}" data-tip="${esc('Opening ' + o.uid + (MT.ticked.includes(o.uid) ? ' · cut out' : ' · not cut') + ' (click to change)')}"/>`));
   if(on.mesh && run && run.nodes.length){ const xy = {}; run.nodes.forEach(n => xy[n.local_uid] = n);
     L.push(`<path class="mesh" d="${run.elements.map(e => 'M' + e.nodes.map(k => P(xy[k].x, xy[k].y)).join('L') + 'Z').join('')}"/>`); }

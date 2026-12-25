@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from .core import Floor, Mesh, Refused, on_segment
+from .core import Floor, Mesh, Refused, judge, on_segment
 
 
 def mesh_lines(mesh: Mesh, axis):
@@ -41,8 +41,13 @@ def fixed(fl: Floor, pt, k):
     return any(abs(a[k] - b[k]) <= 0.05 for a, b in fl.walls_at(pt) + [e for e in fl.edges if on_segment(pt, *e)])
 
 
-def plan(fl: Floor, mesh: Mesh, axis, tol, node=None, window=None, target="auto", at=None, value=None):
-    """The moves, without making them: [(id, (x, y) from, (x, y) to)].
+def plan(fl: Floor, mesh: Mesh, **how):
+    """Every move asked for, row by row together, without making them: [(id, (x, y) from, (x, y) to)]."""
+    return [m for row in rows_of(fl, mesh, **how) for m in row]
+
+
+def rows_of(fl: Floor, mesh: Mesh, axis, tol, node=None, window=None, target="auto", at=None, value=None):
+    """The moves of each row that has something to move: [[(id, from, to)]].
 
     Which nodes: node (its mesh line), window (x0, y0, x1, y1), or neither (the whole floor).
     Where to: 'auto' a fixed node of the row, else the average; 'node' the node `at`; 'value' the typed value.
@@ -68,11 +73,8 @@ def plan(fl: Floor, mesh: Mesh, axis, tol, node=None, window=None, target="auto"
         x0, y0, x1, y1 = window
         x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
         lines = [[u for u in ln if x0 <= mesh.xy[u][0] <= x1 and y0 <= mesh.xy[u][1] <= y1] for ln in lines]
-    moves = []
-    for line in lines:
-        for group in _rows(mesh, line, k, tol, goal, node):
-            moves += _moves(fl, mesh, group, k, goal)
-    return moves
+    found = [_moves(fl, mesh, group, k, goal) for line in lines for group in _rows(mesh, line, k, tol, goal, node)]
+    return [moves for moves in found if moves]
 
 
 def _rows(mesh, line, k, tol, goal, node):
@@ -121,11 +123,41 @@ def _moves(fl, mesh, group, k, goal):
     return moves
 
 
-def candidates(fl: Floor, mesh: Mesh, **how):
-    moves = plan(fl, mesh, **how)
-    if not moves:
+def apply(fl: Floor, mesh: Mesh, was=None, **how):
+    """Move every row that breaks no rule; a row that would is left where it is.
+
+    -> (mesh, its measure, the measure before, the moves made, [(where the row is, why it was left)]). Refused if no row can move.
+    """
+    k = 0 if how["axis"] == "x" else 1
+    left = rows_of(fl, mesh, **how)
+    if not left:
         raise Refused("nothing to move within that tolerance")
-    out = mesh.copy()
-    for u, _, to in moves:
-        out.xy[u] = to
-    return [out]
+
+    def moved(rows):
+        out = mesh.copy()
+        for u, _, to in (m for row in rows for m in row):
+            out.xy[u] = to
+        return out
+    try:                                    # all of them at once: the usual case, one measure
+        after, now, was = judge(fl, mesh, [moved(left)], was)
+        return after, now, was, [m for row in left for m in row], []
+    except Refused:
+        pass
+    taken, why, got = [], {}, None
+    again = True
+    while again:                            # a row refused alone may pass once its neighbour has moved
+        again = False
+        for row in list(left):
+            try:
+                got = judge(fl, mesh, [moved(taken + [row])], was)
+            except Refused as e:
+                why[row[0][0]] = str(e)
+                continue
+            taken.append(row)
+            left.remove(row)
+            was = got[2]
+            again = True
+    skipped = [(f"{how['axis']} {row[0][1][k]:.0f}", why[row[0][0]]) for row in left]
+    if got is None:
+        raise Refused("; ".join(sorted(set(why.values()))))
+    return got[0], got[1], got[2], [m for row in taken for m in row], skipped

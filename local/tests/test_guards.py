@@ -39,12 +39,9 @@ def test_fb001_no_recorder_or_dummy_column_is_removed_without_an_answer(tmp_path
 def test_fb002_the_engine_gets_slab_types_and_the_edge_tolerance_only_when_it_knows_them(tmp_path, monkeypatch):
     fake = Fake().install(monkeypatch)
     p, f1 = new_project(tmp_path, floor_json("P02"))
-    assert service.settings(p)["exclude_slab_sections"] == [] and service.settings(p)["slab_edge_tol"] == 12
+    assert service.settings(p)["mesh_dummy_sections"] == [] and service.settings(p)["slab_edge_tol"] == 12
+    service.set_settings(p, {"slab_edge_tol": 8})
     run(p, f1)
-    assert fake.params[-1]["exclude_sections"] == []                               # DummySlab is off by default
-    service.set_settings(p, {"exclude_slab_sections": ["DummySlab"], "slab_edge_tol": 8})
-    run(p, f1)
-    assert fake.params[-1]["exclude_sections"] == ["DummySlab"]
     name = eng.edge_tol_name()
     if name:
         assert fake.params[-1][name] == 8
@@ -93,3 +90,33 @@ def test_fb004_a_project_folder_is_never_written_over(tmp_path, monkeypatch):
     with pytest.raises(Refused):
         service.add_floors(p, [floor_json("P02")])
     print("\nPASS FB004")
+
+
+def with_dummy_slab(label="P02"):
+    f = floor_json(label)
+    f["shells"].append({**f["shells"][0], "uid": "S2", "section": "DummySlab"})
+    return f
+
+
+def test_fb006_a_dummy_slab_is_not_meshed_unless_ticked_in(tmp_path, monkeypatch):
+    fake = Fake().install(monkeypatch)
+    p, f1, f2 = new_project(tmp_path, with_dummy_slab("P02"), with_dummy_slab("P03"))
+    a = run(p, f1)
+    assert fake.params[-1]["exclude_sections"] == ["DummySlab"]
+    service.copy_from(p, f2, a["id"])
+    assert fake.maps[-1][2]["exclude_sections"] == ["DummySlab"]
+    service.set_settings(p, {"mesh_dummy_sections": ["DummySlab"]})
+    run(p, f1)
+    assert fake.params[-1]["exclude_sections"] == []
+    print("\nPASS FB006")
+
+
+def test_fb007_every_element_has_4_nodes_or_nothing_is_stored(tmp_path, monkeypatch):
+    fake = Fake().install(monkeypatch)
+    p, f1 = new_project(tmp_path, floor_json("P02"))
+    for nodes in ([1, 2, 3], [1, 2, 3, 3], [1, 2, 3, 4, 1]):
+        fake.answer = {"elements": [{"local_uid": 1, "nodes": nodes, "section": "SLAB", "parent_uid": "S1", "area": 100}]}
+        with pytest.raises(Refused, match="4 nodes"):
+            run(p, f1)
+    assert service.list_runs(p, f1) == []
+    print("\nPASS FB007")

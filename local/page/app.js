@@ -3,7 +3,7 @@ const MT = {
   project:null,                 /* project_view from the server */
   floorId:null, view:null,      /* floor_view of the level shown */
   run:null, edit:null, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
-  layers:{shells:true, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
+  layers:{shells:true, offslab:false, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
   open:{report:true},           /* side panel sections that are unfolded */
   defaults:{}, projectsDir:''
 };

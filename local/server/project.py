@@ -51,6 +51,14 @@ def write(path, value):
             time.sleep(0.1)
 
 
+def four_nodes(run: dict):
+    """Strict rule: every mesh element has 4 nodes. No run is stored otherwise, whatever made it."""
+    for mesh in (run, *run.get("steps", [])):
+        for e in mesh.get("elements") or []:
+            if len(e["nodes"]) != 4 or len(set(e["nodes"])) != 4:
+                raise Refused(f"element {e.get('local_uid')} does not have 4 nodes; the mesh was not stored", 500)
+
+
 class Project:
     def __init__(self, folder: str):
         self.folder = os.path.abspath(folder)
@@ -176,6 +184,7 @@ class Project:
         return read(path)
 
     def add_run(self, floor_id: int, run: dict) -> int:
+        four_nodes(run)
         rid = self.take_id("run")
         path = self._run_file(floor_id, rid)
         if os.path.exists(path):
@@ -188,6 +197,7 @@ class Project:
         path = self._run_file(run["floor_id"], run["id"])
         if run.get("kind") != "EDIT" or read(path).get("kind") != "EDIT":
             raise Refused("only an edited mesh may be saved again", 500)
+        four_nodes(run)
         write(path, run)
 
     def delete_run(self, run_id):

@@ -45,7 +45,7 @@ function settingsBody(){
     num('opening_growth', 'Opening growth', '%') + num('opening_snap', 'Opening snap to columns / walls', 'in') + num('edge_max_side', 'Longest side on the edge', 'in') + num('min_strip', 'Thin strip below', 'in') +
     check('mesh_core_slab', 'Mesh The Slab Inside Cores') +
     `<div class="mt-row"><span>Columns from</span><select class="tk-in" data-set="column_source" id="mtS_column_source"><option value="GRAVITY">Gravity model</option><option value="P3D"${cl && cl.has_story ? '' : ' disabled'}>P3D list</option></select><span></span></div>` +
-    `<b>Slab Types Not Meshed</b><ul class="mt-list">${sections.map(n => `<li><label><input type="checkbox" data-slab="${esc(n)}"${s.exclude_slab_sections.includes(n) ? ' checked' : ''}> ${esc(n)}</label></li>`).join('') || '<li>none on this level</li>'}</ul>` +
+    `<b>Slab Types Meshed</b><ul class="mt-list">${sections.map(n => `<li><label><input type="checkbox" data-slab="${esc(n)}"${slabsLeftOut(f).has(n) ? '' : ' checked'}> ${esc(n)}</label></li>`).join('') || '<li>none on this level</li>'}</ul>` +
     num('slab_edge_tol', 'Slab edge tolerance', 'in') +
     (MT.project.engine.edge_tol_param ? '' : '<p class="tk-mini tk-warn">This engine does not take the slab edge tolerance yet: the value is kept, not sent.</p>');
 }
@@ -138,7 +138,8 @@ function initPanel(){
     if(d.set){ const v = t.type === 'checkbox' ? t.checked : t.tagName === 'SELECT' ? t.value : t.value === '' ? null : +t.value;
       if(v === null) return panel();
       if(await setSetting({[d.set]:v})) say(''); plan(); panel(); }
-    else if(d.slab !== undefined){ const s = new Set(MT.project.settings.exclude_slab_sections); t.checked ? s.add(d.slab) : s.delete(d.slab); await setSetting({exclude_slab_sections:[...s]}); plan(); panel(); }
+    else if(d.slab !== undefined){ const key = isDummy(d.slab) ? 'mesh_dummy_sections' : 'exclude_slab_sections', list = new Set(MT.project.settings[key]);
+      (isDummy(d.slab) ? t.checked : !t.checked) ? list.add(d.slab) : list.delete(d.slab); await setSetting({[key]:[...list]}); plan(); panel(); }
     else if(d.sus){ await setSetting({column_choices:{[d.sus]:t.checked}}); panel(); }
     else if(d.opt) toggleOpening(d.opt);
     else if(d.cmp){ const id = +d.cmp; MT.compareIds = t.checked ? [...MT.compareIds.slice(-1), id] : MT.compareIds.filter(x => x !== id); MT.compare = null;

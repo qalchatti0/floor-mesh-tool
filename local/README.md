@@ -23,7 +23,10 @@ Align {A}, Split {S}, Merge {M}, Undo {Ctrl+Z}, Redo {Ctrl+Y}, on a finished mes
 line. The first edit makes a new version of the run; a new run never writes over it. An edit is refused, and nothing
 moves, when the engine's own measure finds something broken that was not before.
 
-Two limits of 4-sided elements:
+Every element has 4 nodes, always. A row of nodes that would break a rule is left where it is and named; the other rows
+move. A Dummy slab is not meshed and not drawn unless ticked in (Run Settings, Slab Types Meshed).
+
+Two limits of 4-node elements:
 
 - a split can stop in the next element only where that element has a side on the slab edge or an opening;
 - joining only the picked elements works only where the elements behind them need no re-shaping, or can be re-shaped

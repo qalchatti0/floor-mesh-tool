@@ -115,10 +115,10 @@
       "ask": "Split an element, two ways",
       "plan": "",
       "model": "sonnet",
-      "status": "question",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edits.py",
       "answer": "Runs through: built. Stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line.",
-      "closed": ""
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ010",
@@ -128,10 +128,10 @@
       "ask": "Merge elements, two ways",
       "plan": "",
       "model": "sonnet",
-      "status": "question",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edits.py",
       "answer": "Whole line: built. Only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg.",
-      "closed": ""
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ011",
@@ -169,6 +169,45 @@
       "model": "sonnet",
       "status": "closed",
       "guard": "test:tests/test_edit_service.py",
+      "answer": "",
+      "closed": "2026-12-25"
+    },
+    {
+      "id": "RQ014",
+      "date": "2026-12-25",
+      "src": "",
+      "area": "edits",
+      "ask": "Skip rows that break a rule but move the rest",
+      "plan": "",
+      "model": "sonnet",
+      "status": "closed",
+      "guard": "FB005",
+      "answer": "",
+      "closed": "2026-12-25"
+    },
+    {
+      "id": "RQ015",
+      "date": "2026-12-25",
+      "src": "",
+      "area": "settings",
+      "ask": "Almost never mesh a dummy slab; remove it from the floor plan before meshing",
+      "plan": "",
+      "model": "sonnet",
+      "status": "closed",
+      "guard": "FB006",
+      "answer": "",
+      "closed": "2026-12-25"
+    },
+    {
+      "id": "RQ016",
+      "date": "2026-12-25",
+      "src": "",
+      "area": "mesh",
+      "ask": "4-node elements only, throughout the tool. Strict rule",
+      "plan": "",
+      "model": "sonnet",
+      "status": "closed",
+      "guard": "FB007",
       "answer": "",
       "closed": "2026-12-25"
     }

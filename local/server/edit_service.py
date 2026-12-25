@@ -79,8 +79,6 @@ def _nearest_side(mesh, i, point):
 
 def _candidates(fl, mesh, spec):
     op = spec.get("op")
-    if op == "align":
-        return align.candidates(fl, mesh, **_align_args(spec))
     if op == "split":
         i = _element(mesh, spec.get("element"))
         return split.candidates(fl, mesh, i, _nearest_side(mesh, i, spec.get("point") or []), mode=spec.get("mode") or "through")
@@ -90,16 +88,17 @@ def _candidates(fl, mesh, spec):
 
 
 def preview(p, run_id, spec):
-    """Align only: what would move, and whether it would be refused. Nothing is changed."""
+    """Align only: what would move, and which rows would be left. Nothing is changed."""
     _, _, fl, mesh = _load(p, run_id)
     try:
-        moves = align.plan(fl, mesh, **_align_args(spec))
-        if moves:
-            core.judge(fl, mesh, align.candidates(fl, mesh, **_align_args(spec)))
+        _, _, _, moves, skipped = align.apply(fl, mesh, **_align_args(spec))
     except core.Refused as e:
-        return {"moves": [], "refused": str(e)}
-    return {"moves": [{"node": u, "from": list(a), "to": list(b)} for u, a, b in moves],
-            "refused": None if moves else "nothing to move within that tolerance"}
+        return {"moves": [], "skipped": [], "refused": str(e)}
+    return {"moves": [{"node": u, "from": list(a), "to": list(b)} for u, a, b in moves], "skipped": _skips(skipped), "refused": None}
+
+
+def _skips(skipped):
+    return [{"row": row, "why": why} for row, why in skipped]
 
 
 def _state(fl, mesh, now):
@@ -129,13 +128,19 @@ def _show(run):
 def apply(p, run_id, spec):
     with service.lock:
         fid, run, fl, mesh = _load(p, run_id)
+        skipped = []
         try:
-            after, now, was = core.judge(fl, mesh, _candidates(fl, mesh, spec))
+            if spec.get("op") == "align":
+                after, now, was, _, skipped = align.apply(fl, mesh, **_align_args(spec))
+            else:
+                after, now, was = core.judge(fl, mesh, _candidates(fl, mesh, spec))
         except core.Refused as e:
             raise Refused(str(e), 409) from None
         changes = core.summary(was, now)
         said = _sentence(spec["op"], changes)
-        step = {**_state(fl, after, now), "edit": {"op": spec["op"], "spec": spec, "changes": changes, "summary": said}}
+        if skipped:
+            said += f". {len(skipped)} row(s) left: " + "; ".join(f"{row} ({why})" for row, why in skipped[:3]) + (" …" if len(skipped) > 3 else "")
+        step = {**_state(fl, after, now), "edit": {"op": spec["op"], "spec": spec, "changes": changes, "summary": said, "skipped": _skips(skipped)}}
         if run.get("kind") == "EDIT":
             run["steps"] = run["steps"][:run["at"] + 1] + [step]
             run["at"] += 1

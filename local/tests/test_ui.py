@@ -79,8 +79,7 @@ def test_every_command(served):
         page.click("#mtS_auto_tune")
         page.wait_for_function("MT.project.settings.auto_tune === false")
         page.check("input[data-opt=O1]")
-        page.check("input[data-slab=DummySlab]")
-        page.wait_for_function("MT.project.settings.exclude_slab_sections.includes('DummySlab')")
+        assert not page.is_checked("input[data-slab=DummySlab]")      # a dummy slab is not meshed unless ticked in
         assert "does not take the slab edge tolerance yet" in page.inner_text("#mtSide")
 
         # Run: the recorder and the dummy column are listed first, pre-ticked; nothing runs without the answer

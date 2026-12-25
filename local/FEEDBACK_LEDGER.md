@@ -6,3 +6,6 @@
 | FB002 | 2026-12-24 | "Send them only when the engine knows them" (slab types, edge tolerance) | 5ab0e02 | tests/test_guards.py | auto | settings | active |
 | FB003 | 2026-12-24 | "Local server in Python on 127.0.0.1" | 5ab0e02 | tests/test_guards.py | auto | server | active |
 | FB004 | 2026-12-24 | "A new run never writes over it" | 5ab0e02 | tests/test_guards.py | auto | project | active |
+| FB005 | 2026-12-25 | "skip rows that break a rule but move rest" | (this commit) | tests/test_edits.py | auto | edits | active |
+| FB006 | 2026-12-25 | "almost never dummy slab to be meshed" / "remove dummy slab from floor plan before meshing" | (this commit) | tests/test_guards.py | auto | settings | active |
+| FB007 | 2026-12-25 | "fixed 4 node per mesh element. strict rule" | (this commit) | tests/test_guards.py | auto | mesh | active |

@@ -51,7 +51,8 @@ def one(path, auto):
         p = Project.create(os.path.join(tmp, "p"))
         fid = service.add_floors(p, [floor])["floors"][0]["id"]
         found = service.check_columns(p, fid)["suspects"]
-        service.set_settings(p, {"column_choices": {c["key"]: c.get("section") == "DriftRecorder" for c in found}})
+        service.set_settings(p, {"column_choices": {c["key"]: c.get("section") == "DriftRecorder" for c in found},
+                                 "mesh_dummy_sections": [s["section"] for s in floor["shells"] if service.is_dummy_slab(s.get("section"))]})
         run = p.run(service.mesh_and_store(p, service.prepare(p, fid, {"auto_tune": auto})), fid)
     out = {"floor": name, "auto": auto, "status": ref["status"], "removed": sum(c.get("section") == "DriftRecorder" for c in found),
            "kept_suspects": sum(c.get("section") != "DriftRecorder" for c in found), "seconds": round(time.time() - t0, 1)}
