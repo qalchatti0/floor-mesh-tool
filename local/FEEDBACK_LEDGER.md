@@ -9,4 +9,4 @@
 | FB005 | 2026-12-25 | "skip rows that break a rule but move rest" | 6cc77a6 | tests/test_edits.py | auto | edits | active |
 | FB006 | 2026-12-25 | "almost never dummy slab to be meshed" / "remove dummy slab from floor plan before meshing" | 6cc77a6 | tests/test_guards.py | auto | settings | active |
 | FB007 | 2026-12-25 | "fixed 4 node per mesh element. strict rule" | 6cc77a6 | tests/test_guards.py | auto | mesh | active |
-| FB008 | 2026-12-25 | "Leave columns out too" (columns that stand only on a dummy slab) | (this commit) | tests/test_guards.py | auto | settings | active |
+| FB008 | 2026-12-25 | "Leave columns out too" (columns that stand only on a dummy slab) | 7019141 | tests/test_guards.py | auto | settings | active |
