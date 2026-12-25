@@ -1,0 +1,95 @@
+"""Guards of this tool's own requests (local/requests/REQUESTS.json). Each prints PASS FBnnn."""
+import json
+import os
+
+import pytest
+
+import engine_bridge as eng
+import mt_server
+import service
+from helpers import Fake, floor_json, new_project, run
+from project import Project, Refused
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def suspect_floor(label="P02"):
+    f = floor_json(label)
+    c = f["plan_columns"][0]
+    f["plan_columns"] += [{**c, "uid": f"{label}-R", "label": "R1", "section": "DriftRecorder", "x": 900},
+                          {**c, "uid": f"{label}-D", "label": "Dummy 2", "section": "COL", "x": 300},
+                          {**c, "uid": f"{label}-S", "label": "7", "section": "DUMMY-SEC", "x": 100}]
+    return f
+
+
+def test_fb001_no_recorder_or_dummy_column_is_removed_without_an_answer(tmp_path, monkeypatch):
+    fake = Fake().install(monkeypatch)
+    p, f1, f2 = new_project(tmp_path, suspect_floor("P02"), suspect_floor("P03"))
+    with pytest.raises(Refused) as e:
+        run(p, f1)
+    assert e.value.status == 409 and [c["label"] for c in e.value.extra["suspects"]] == ["R1", "Dummy 2", "7"] and fake.floors == []
+    keys = {c["label"]: c["key"] for c in e.value.extra["suspects"]}
+    service.set_settings(p, {"column_choices": {keys["R1"]: True, keys["Dummy 2"]: False, keys["7"]: True}})
+    r = run(p, f1)
+    assert r["params"]["exclude_column_uids"] == ["P02-R", "P02-S"] and r["params"]["exclude_column_sections"] == []
+    assert run(p, f2)["params"]["exclude_column_uids"] == ["P03-R", "P03-S"]      # one answer covers the column line
+    print("\nPASS FB001")
+
+
+def test_fb002_the_engine_gets_slab_types_and_the_edge_tolerance_only_when_it_knows_them(tmp_path, monkeypatch):
+    fake = Fake().install(monkeypatch)
+    p, f1 = new_project(tmp_path, floor_json("P02"))
+    assert service.settings(p)["exclude_slab_sections"] == [] and service.settings(p)["slab_edge_tol"] == 12
+    run(p, f1)
+    assert fake.params[-1]["exclude_sections"] == []                               # DummySlab is off by default
+    service.set_settings(p, {"exclude_slab_sections": ["DummySlab"], "slab_edge_tol": 8})
+    run(p, f1)
+    assert fake.params[-1]["exclude_sections"] == ["DummySlab"]
+    name = eng.edge_tol_name()
+    if name:
+        assert fake.params[-1][name] == 8
+    else:
+        assert not set(eng.EDGE_TOL_NAMES) & set(fake.params[-1])
+    print("\nPASS FB002")
+
+
+def test_fb003_the_server_answers_its_own_page_only(tmp_path):
+    import threading
+    import urllib.error
+    import urllib.request
+    server = mt_server.make_server(0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    assert server.server_address[0] == "127.0.0.1"
+
+    def post(headers):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/project/open", data=json.dumps({"folder": str(tmp_path)}).encode(), headers=headers)
+        try:
+            return urllib.request.urlopen(req).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    json_type = {"Content-Type": "application/json"}
+    assert post({**json_type, "Origin": "http://example.com"}) == 403
+    assert post({**json_type, "Host": "example.com"}) == 403
+    assert post({"Content-Type": "text/plain"}) == 403
+    assert post(json_type) == 404                       # let through: there is no project in that folder
+    server.shutdown()
+    print("\nPASS FB003")
+
+
+def test_fb004_a_project_folder_is_never_written_over(tmp_path, monkeypatch):
+    Fake().install(monkeypatch)
+    p, f1 = new_project(tmp_path, floor_json("P02"))
+    with pytest.raises(Refused):
+        Project.create(p.folder)
+    a = run(p, f1)
+    path = os.path.join(p.folder, "runs", "floor_0001", "run_0001.json")
+    before = open(path, encoding="utf-8").read()
+    b = run(p, f1)
+    service.delete_run(p, b["id"])
+    c = run(p, f1)
+    assert (a["id"], b["id"], c["id"]) == (1, 2, 3)     # ids are never reused
+    assert open(path, encoding="utf-8").read() == before
+    with pytest.raises(Refused):
+        service.add_floors(p, [floor_json("P02")])
+    print("\nPASS FB004")
