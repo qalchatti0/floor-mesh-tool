@@ -120,3 +120,23 @@ def test_fb007_every_element_has_4_nodes_or_nothing_is_stored(tmp_path, monkeypa
             run(p, f1)
     assert service.list_runs(p, f1) == []
     print("\nPASS FB007")
+
+
+def test_fb008_columns_only_on_a_dummy_slab_are_left_out_and_named(tmp_path, monkeypatch):
+    fake = Fake().install(monkeypatch)
+    f = floor_json("P02")
+    n = len(f["points"])
+    for k, (x, y) in enumerate(((5000, 0), (5600, 0), (5600, 600), (5000, 600))):
+        f["points"].append({"uid": f"D{k}", "x": x, "y": y})
+    f["shells"].append({**f["shells"][0], "uid": "S2", "section": "DummySlab", "vertices": ["D0", "D1", "D2", "D3"], "corners": ["D0", "D1", "D2", "D3"]})
+    f["plan_columns"].append({**f["plan_columns"][0], "uid": "CD", "label": "C99", "x": 5300, "y": 300})
+    assert [c["uid"] for c in service.columns_on_dummy_only(f, ["DummySlab"])] == ["CD"]
+    assert service.columns_on_dummy_only(f, []) == []
+    p, f1 = new_project(tmp_path, f)
+    a = run(p, f1)
+    assert "CD" in fake.params[-1]["exclude_column_uids"]
+    assert "C99" in a["validation_warnings"][0]["uid"]
+    service.set_settings(p, {"mesh_dummy_sections": ["DummySlab"]})
+    run(p, f1)
+    assert "CD" not in fake.params[-1]["exclude_column_uids"]
+    print("\nPASS FB008")

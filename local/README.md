@@ -25,6 +25,7 @@ moves, when the engine's own measure finds something broken that was not before.
 
 Every element has 4 nodes, always. A row of nodes that would break a rule is left where it is and named; the other rows
 move. A Dummy slab is not meshed and not drawn unless ticked in (Run Settings, Slab Types Meshed).
+Columns that stand only on such a slab are left out too, and the run lists them in its warnings.
 
 Two limits of 4-node elements:
 

@@ -210,6 +210,19 @@
       "guard": "FB007",
       "answer": "",
       "closed": "2026-12-25"
+    },
+    {
+      "id": "RQ017",
+      "date": "2026-12-25",
+      "src": "",
+      "area": "settings",
+      "ask": "Columns standing only on a dummy slab are left out of the mesh too",
+      "plan": "",
+      "model": "sonnet",
+      "status": "closed",
+      "guard": "FB008",
+      "answer": "",
+      "closed": "2026-12-25"
     }
   ]
 }

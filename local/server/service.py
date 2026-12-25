@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import uuid
+from shapely.geometry import Point, Polygon
 
 import accdb
 import build_floors as bf
@@ -26,6 +27,7 @@ DEFAULTS = {"auto_tune": True, "column_source": None, "target_size": 400, "snap_
             "opening_growth": 0, "opening_snap": 0, "mesh_core_slab": True, "edge_max_side": 565, "min_strip": 200,
             "exclude_slab_sections": [], "mesh_dummy_sections": [], "slab_edge_tol": 12, "column_choices": {},
             "job": "", "title": "", "export_dir": ""}
+ON_SLAB = 1.0                        # in: a column this close to a slab outline stands on it (the engine's edge tolerance)
 LIMITS = {"opening_growth": (0, 20, "percent"), "opening_snap": (0, 60, "inches"), "edge_max_side": (300, 1000, "inches"),
           "min_strip": (50, 400, "inches"), "slab_edge_tol": (0, 120, "inches")}
 
@@ -316,6 +318,38 @@ def _record_openings(params: dict, record, result: dict) -> dict:
     return {**rest, "openings": {**record, "partly": o.get("partly") or [], "not_cut": o.get("not_cut") or []}}
 
 
+def columns_on_dummy_only(floor: dict, left_out) -> list:
+    """Columns that stand on a Dummy slab that is not meshed and on no meshed slab: they have no floor left to be a node of."""
+    pts = {q["uid"]: (float(q["x"]), float(q["y"])) for q in floor["points"]}
+    gone, kept = [], []
+    for sh in floor["shells"]:
+        xy = [pts[u] for u in (sh.get("vertices") or sh.get("corners") or []) if u in pts]
+        if len(xy) < 3:
+            continue
+        if sh.get("section") not in left_out:
+            kept.append(Polygon(xy).buffer(0))
+        elif is_dummy_slab(sh.get("section")):
+            gone.append(Polygon(xy).buffer(0))
+    on = lambda polys, c: any(q.distance(Point(c["x"], c["y"])) <= ON_SLAB for q in polys)
+    return [c for c in floor["plan_columns"] if on(gone, c) and not on(kept, c)]
+
+
+def _leave_out(params: dict, floor: dict) -> list:
+    """Add the dummy-slab-only columns to the excluded ones; their labels, for the report."""
+    gone = columns_on_dummy_only(floor, params["exclude_sections"])
+    params["exclude_column_uids"] = sorted(set(params["exclude_column_uids"]) | {str(c["uid"]) for c in gone})
+    return [str(c.get("label") or c["uid"]) for c in gone]
+
+
+def _name_dummy_columns(result: dict, labels: list):
+    """Never removed silently: the run says which columns it left out and why."""
+    if labels:
+        more = f" and {len(labels) - 12} more" if len(labels) > 12 else ""
+        result["validation_warnings"] = [{"kind": "COLUMN", "uid": ", ".join(labels[:12]) + more,
+                                          "reason": f"{len(labels)} column(s) stand only on a dummy slab that is not meshed: left out of the mesh"},
+                                         *(result.get("validation_warnings") or [])]
+
+
 def request_params(p: Project, req: dict, floor: dict):
     """(MeshParams as a dict, auto, extras recorded on the run). Settings, overridden by the request."""
     s = settings(p)
@@ -353,7 +387,8 @@ def prepare(p: Project, floor_id, req: dict) -> dict:
         raise Refused(f"{len(open_)} column(s) look like recorders or dummies: say which to remove before the run", 409, {"suspects": found})
     values["exclude_column_sections"] = []          # nothing is removed by its name alone: only what the user ticked
     values["exclude_column_uids"] = [c["uid"] for c in found if c["remove"]]
-    return {"floor_id": int(floor_id), "floor": ol.with_openings(floor, openings), "columns": columns, "openings": record,
+    dummy = _leave_out(values, floor)
+    return {"floor_id": int(floor_id), "columns_on_dummy": dummy, "floor": ol.with_openings(floor, openings), "columns": columns, "openings": record,
             "params": eng.mesh_params(values), "auto": auto, "parent": int(parent) if parent else None,
             "extra": {"slab_edge_tol": settings(p)["slab_edge_tol"]} if eng.edge_tol_name() else {}}
 
@@ -407,6 +442,7 @@ def mesh_and_store(p: Project, q: dict, job: dict | None = None):
             job["storing"] = True
         params = _record_openings({**(result.get("params") or q["params"]), **q["extra"], "columns": q["columns"],
                                    "run_seconds": round((time.time() - t0) * 10) / 10}, q["openings"], result)
+        _name_dummy_columns(result, q["columns_on_dummy"])
         run = stored_run(q["floor"], result, params, q["auto"], q["parent"], params.get("line_edits") or [])
         return p.add_run(q["floor_id"], run)
 
@@ -539,7 +575,8 @@ def _map_pair(p: Project, floor_id, run_id):
     found = suspects(with_cols, cols or "GRAVITY", settings(p)["column_choices"])
     params["exclude_column_uids"] = [c["uid"] for c in found if c["remove"]]
     params["exclude_sections"] = sorted(set(params.get("exclude_sections") or []) | set(slabs_left_out(settings(p), floor_b)))
-    return source_fid, source, floor_a, floor_b, params, columns, solid, record, found
+    dummy = _leave_out(params, floor_b)
+    return source_fid, source, floor_a, floor_b, params, columns, solid, record, found, dummy
 
 
 def layout_check(p: Project, floor_id, source_floor_id=None, source_run_id=None) -> dict:
@@ -557,7 +594,7 @@ def layout_check(p: Project, floor_id, source_floor_id=None, source_run_id=None)
 
 def copy_from(p: Project, floor_id, source_run_id) -> dict:
     """Copy the mesh of a run on another level onto this level (same layout only)."""
-    source_fid, source, floor_a, floor_b, params, columns, solid, record, found = _map_pair(p, floor_id, source_run_id)
+    source_fid, source, floor_a, floor_b, params, columns, solid, record, found, dummy = _map_pair(p, floor_id, source_run_id)
     open_ = [c for c in found if c["remove"] is None]
     if open_:
         raise Refused(f"{len(open_)} column(s) of this level look like recorders or dummies: say which to remove before the copy", 409, {"suspects": found})
@@ -571,6 +608,7 @@ def copy_from(p: Project, floor_id, source_run_id) -> dict:
     if solid:
         result["validation_warnings"] = [*(result.get("validation_warnings") or []), {
             "kind": "OPENING", "uid": ", ".join(solid), "reason": "opening(s) of this level that the copied run does not cut out: the slab is solid there"}]
+    _name_dummy_columns(result, dummy)
     out = {**_record_openings(result.get("params") or {}, record, result), "columns": columns,
            "mapping": {"source_run_id": int(source_run_id), "source_floor_id": source_fid, **(result.get("mapping") or {})}}
     with lock:

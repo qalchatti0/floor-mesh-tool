@@ -6,6 +6,20 @@ function slabsLeftOut(floor){
   const s = MT.project.settings;
   return new Set([...s.exclude_slab_sections, ...floor.shells.map(x => x.section).filter(n => isDummy(n) && !s.mesh_dummy_sections.includes(n))]);
 }
+/* is this column only on a dummy slab that is not meshed? (service.columns_on_dummy_only is the rule; this draws it) */
+function dummyOnly(floor){
+  const off = slabsLeftOut(floor), pts = {}; floor.points.forEach(q => pts[q.uid] = [q.x, q.y]);
+  const polys = floor.shells.map(s => ({s, xy:(s.vertices || s.corners || []).map(u => pts[u]).filter(Boolean)})).filter(o => o.xy.length > 2);
+  const gone = polys.filter(o => off.has(o.s.section) && isDummy(o.s.section)), kept = polys.filter(o => !off.has(o.s.section));
+  const on = (o, c) => { let inside = false;
+    for(let i = 0, j = o.xy.length - 1; i < o.xy.length; j = i++){
+      const [ax, ay] = o.xy[j], [bx, by] = o.xy[i], dx = bx - ax, dy = by - ay;
+      const t = Math.max(0, Math.min(1, ((c.x - ax)*dx + (c.y - ay)*dy)/(dx*dx + dy*dy || 1)));
+      if(Math.hypot(c.x - ax - t*dx, c.y - ay - t*dy) <= 1) return true;
+      if((ay > c.y) !== (by > c.y) && c.x < ax + (c.y - ay)*dx/dy) inside = !inside; }
+    return inside; };
+  return c => gone.some(o => on(o, c)) && !kept.some(o => on(o, c));
+}
 function sectionColour(s){ let h = 0; for(const c of String(s || '')) h = (h*31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
 let cad = null;
 const LAYERS = [['shells','Slab'],['offslab','Slab Not Meshed'],['openings','Openings'],['walls','Walls'],['beams','Beams'],['columns','Columns'],['leftout','Left Out'],['mesh','Mesh']];
@@ -43,7 +57,8 @@ function plan(fit){
     L.push(`<line class="${wall ? 'wall' : 'beam'}" x1="${g.x1}" y1="${-g.y1}" x2="${g.x2}" y2="${-g.y2}" data-tip="${esc((wall ? 'Wall ' : 'Beam ') + (g.label || g.uid))}"/>`); });
   if(on.columns){ const b = f.bbox, r = Math.max(6, Math.min(18, (b.x_max - b.x_min)/400));
     const p3d = run ? run.plan_columns : (source() === 'P3D' && v.column_list ? v.column_list.columns : null);
-    const cols = p3d || f.plan_columns;
+    const gone = dummyOnly(f), all = p3d || f.plan_columns, cols = all.filter(c => !gone(c));
+    if(on.offslab) all.filter(gone).forEach(c => L.push(`<circle class="col out" cx="${c.x}" cy="${-c.y}" r="${r}" data-tip="${esc('Column ' + (c.label || c.uid) + ' left out: it stands only on a dummy slab')}"/>`));
     cols.forEach(c => L.push(`<circle class="col${/driftrecorder|dummy/i.test((c.section || '') + ' ' + (c.label || '')) ? ' rec' : ''}" cx="${c.x}" cy="${-c.y}" r="${r}" data-tip="${esc('Column ' + (c.label || c.uid) + ' · ' + (c.section || 'no section'))}"/>`));
     const cmp = run ? run.column_compare : (p3d && v.column_list.compare);
     if(on.leftout && cmp) cmp.left_out.forEach(c => L.push(`<circle class="col out" cx="${c.x}" cy="${-c.y}" r="${r}" data-tip="${esc('Gravity column ' + (c.label || c.uid) + ' left out: ' + c.reason)}"/>`)); }
