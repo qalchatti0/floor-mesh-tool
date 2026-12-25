@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floor Mesh Tool</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+<!--#kit dist/toolkit.css-->
+<!--#kit topbar.css-->
+<!--#include style.css-->
+</style>
+</head>
+<body class="tk-body">
+<main id="mtMain">
+  <section class="tk-pane live" id="mtPane">
+    <div class="tk-cmd" id="mtLayers"></div>
+    <div class="tk-view paper" id="mtView" tabindex="0">
+      <svg id="mtSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="tk-status" id="mtStatus"></div>
+      <div id="mtEmpty"></div>
+    </div>
+    <div class="tk-cmd" id="mtCmd"><span id="mtMsg"></span><span id="mtAct"></span></div>
+  </section>
+  <aside id="mtSide"></aside>
+</main>
+<script>
+<!--#kit dist/toolkit.js-->
+</script>
+<script>
+<!--#kit filecmd.js-->
+</script>
+<script>
+<!--#kit popclose.js-->
+</script>
+<script>
+<!--#include app.js-->
+<!--#include plan.js-->
+<!--#include panel.js-->
+<!--#include pages.js-->
+<!--#include start.js-->
+</script>
+</body>
+</html>
