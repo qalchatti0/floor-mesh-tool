@@ -50,3 +50,9 @@ body.tk-body{display:flex;flex-direction:column;height:100vh;overflow:hidden}
 #mtSvg .mesh{fill:none;stroke:#2b4a6f;stroke-width:1px;vector-effect:non-scaling-stroke;pointer-events:none}
 #mtSvg .edit{stroke-width:1.5px;stroke-dasharray:8 4;vector-effect:non-scaling-stroke}
 #mtSvg .edit.ADD{stroke:#0a8f3c}#mtSvg .edit.REMOVE{stroke:#c0392b}
+#mtSvg .pick { fill: rgba(37,99,235,.25); stroke: #2563eb; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#mtSvg .win { fill: none; stroke: #2563eb; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+#mtSvg .move { stroke: #dc2626; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#mtSvg .ghost { fill: none; stroke: #dc2626; stroke-width: 2; vector-effect: non-scaling-stroke; }
+#mtCmd select, #mtCmd input.mt-num { height: 22px; min-height: 0; padding: 0 4px; font-size: 12px; }
+#mtCmd input.mt-num { width: 56px; }

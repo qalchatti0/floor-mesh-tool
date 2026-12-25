@@ -44,12 +44,14 @@ function plan(fit){
   const b = f.bbox;
   lineEdits().forEach(e => L.push(e.axis === 'X' ? `<line class="edit ${e.edit_type}" x1="${e.coordinate}" y1="${-b.y_max}" x2="${e.coordinate}" y2="${-b.y_min}"/>`
     : `<line class="edit ${e.edit_type}" x1="${b.x_min}" y1="${-e.coordinate}" x2="${b.x_max}" y2="${-e.coordinate}"/>`));
+  if(MT.edit) editMarks(L);
   svg.innerHTML = L.join('');
   if(fit) requestAnimationFrame(() => cad.fit()); else cad.apply();
 }
 function planClick(e){
   if(!MT.view) return;
   const w = cad.toWorld(e.clientX, e.clientY);
+  if(MT.edit) return editClick(w);
   if(MT.lineTool){ const t = MT.lineTool; MT.pending.push({axis:t.axis, edit_type:t.type, coordinate:Math.round((t.axis === 'X' ? w.x : -w.y)*10)/10}); plan(); panel(); return; }
   const op = e.target.dataset && e.target.dataset.op;
   if(op) toggleOpening(op);

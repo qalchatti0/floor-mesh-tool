@@ -183,5 +183,12 @@ class Project:
         write(path, {**run, "id": rid, "floor_id": floor_id, "created_at": now()})
         return rid
 
+    def save_edit(self, run: dict):
+        """An edited mesh keeps its own steps in its own file. No other kind of run is ever written again."""
+        path = self._run_file(run["floor_id"], run["id"])
+        if run.get("kind") != "EDIT" or read(path).get("kind") != "EDIT":
+            raise Refused("only an edited mesh may be saved again", 500)
+        write(path, run)
+
     def delete_run(self, run_id):
         os.remove(self._run_file(self.floor_of_run(run_id), run_id))

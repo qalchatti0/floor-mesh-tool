@@ -465,6 +465,9 @@ def full_run(p: Project, run_id) -> dict:
     """A stored run plus the P3D columns it was made with, what they leave out, and the openings it cut."""
     fid = p.floor_of_run(run_id)
     r = p.run(run_id, fid)
+    if "steps" in r:                             # the page needs the mesh it stands on, not every step
+        r["can_undo"], r["can_redo"] = r["at"] > 0, r["at"] < len(r["steps"]) - 1
+        r.pop("steps")
     params = r.get("params") or {}
     if (params.get("columns") or {}).get("source") == "P3D":
         r["plan_columns"] = floor_of_run(p, fid, r)["plan_columns"]

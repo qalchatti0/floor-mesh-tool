@@ -102,10 +102,10 @@
       "ask": "Align a row of nodes (pick by node, window or whole floor; three target lines; preview)",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edits.py",
       "answer": "",
-      "closed": ""
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ009",
@@ -115,9 +115,9 @@
       "ask": "Split an element, two ways",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
+      "status": "question",
       "guard": "",
-      "answer": "",
+      "answer": "Runs through: built. Stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line.",
       "closed": ""
     },
     {
@@ -128,9 +128,9 @@
       "ask": "Merge elements, two ways",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
+      "status": "question",
       "guard": "",
-      "answer": "",
+      "answer": "Whole line: built. Only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg.",
       "closed": ""
     },
     {
@@ -141,10 +141,10 @@
       "ask": "Edits follow the mesh rules, refused with the reason; lowest engine price",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edit_service.py",
       "answer": "",
-      "closed": ""
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ012",
@@ -154,10 +154,10 @@
       "ask": "Say what changed after each edit",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edit_service.py",
       "answer": "",
-      "closed": ""
+      "closed": "2026-12-25"
     },
     {
       "id": "RQ013",
@@ -167,10 +167,10 @@
       "ask": "Undo and redo per edit; edited mesh saved as its own version",
       "plan": "",
       "model": "sonnet",
-      "status": "open",
-      "guard": "",
+      "status": "closed",
+      "guard": "test:tests/test_edit_service.py",
       "answer": "",
-      "closed": ""
+      "closed": "2026-12-25"
     }
   ]
 }

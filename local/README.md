@@ -17,6 +17,23 @@ New Project {F4} > Import {Ctrl+Shift+I}: the model export (.accdb), the P3D exp
 (.$et) for openings > pick a Level > Run Mesh {R}. Recorder and Dummy columns are listed before a run; none is
 removed without your tick. Every run is kept in the project folder; Export Tables writes the Excel tables.
 
+## Mesh edits
+
+Align {A}, Split {S}, Merge {M}, Undo {Ctrl+Z}, Redo {Ctrl+Y}, on a finished mesh. Prompts and options are in the command
+line. The first edit makes a new version of the run; a new run never writes over it. An edit is refused, and nothing
+moves, when the engine's own measure finds something broken that was not before.
+
+Two limits of 4-sided elements:
+
+- a split can stop in the next element only where that element has a side on the slab edge or an opening;
+- joining only the picked elements works only where the elements behind them need no re-shaping, or can be re-shaped
+  without bending a line over 45 deg. Elsewhere take the whole line out.
+
+On a real floor most mesh lines run through a column or along a wall, so a merge is often refused: a line can only come
+out if it can leave from one edge of the slab to another.
+
+`edits/` holds the edits as plain Python functions.
+
 ## Tests
 
     python -m pytest tests                 # fake engine plus one real browser run
@@ -26,4 +43,4 @@ The .accdb reader test needs `tests/data/demo.accdb`, which is not committed (mo
 
 ## Files
 
-`server/` parsers, export, project folder, local server. `page/` the page. `tests/`. `requests/`, `FEEDBACK_LEDGER.md`.
+`server/` parsers, export, project folder, local server. `edits/` the mesh edits. `page/` the page. `tests/`. `requests/`, `FEEDBACK_LEDGER.md`.

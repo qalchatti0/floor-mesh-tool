@@ -46,16 +46,16 @@ tr.area th{position:static}.wrap{max-width:none;padding:0}tr{break-inside:avoid}
 <h1>floor mesh local tool requests</h1>
 <div class="sub">Tool floor mesh local tool - generated 2026-12-25 from REQUESTS.json by request_list.py - 13 requests, none are ever deleted.</div>
 <div class="counts">
-<div class="cnt"><b>7</b>open</div>
-<div class="cnt"><b>0</b>question</div>
+<div class="cnt"><b>1</b>open</div>
+<div class="cnt"><b>2</b>question</div>
 <div class="cnt"><b>0</b>in-progress</div>
-<div class="cnt"><b>6</b>closed</div>
+<div class="cnt"><b>10</b>closed</div>
 <div class="cnt"><b>0</b>dropped</div>
-<div class="cnt"><b>0 / 7</b>to do: opus / sonnet</div></div>
-<div><b>6 of 13 closed (46%)</b><span class="note"> (dropped items are left out of the total)</span></div>
-<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="46"><i style="width:46.2%"></i></div>
+<div class="cnt"><b>0 / 3</b>to do: opus / sonnet</div></div>
+<div><b>10 of 13 closed (77%)</b><span class="note"> (dropped items are left out of the total)</span></div>
+<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="77"><i style="width:76.9%"></i></div>
 <div class="tools">
-<div class="row"><span class="lab">Status</span><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="open">open (7)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="question">question (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="in-progress">in-progress (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="closed">closed (6)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="dropped">dropped (0)</button></div>
+<div class="row"><span class="lab">Status</span><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="open">open (1)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="question">question (2)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="in-progress">in-progress (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="closed">closed (10)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="dropped">dropped (0)</button></div>
 <div class="row"><span class="lab">Area</span><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="server">server (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="page">page (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="parsers">parsers (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="columns">columns (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="settings">settings (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="project">project (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="proof">proof (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="edits">edits (6)</button></div>
 <div class="row"><span class="lab">Model</span><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="opus">opus (0)</button><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="sonnet">sonnet (13)</button></div>
 <div class="row"><span class="lab">Search</span><input type="search" id="q" placeholder="id, words, guard..." aria-label="Search requests"><span id="shown" class="note"></span></div></div>
@@ -131,59 +131,59 @@ tr.area th{position:static}.wrap{max-width:none;padding:0}tr{break-inside:avoid}
 <td></td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ007" aria-label="Reviewed RQ007"></td></tr>
 <tr class="area" data-area="edits"><th colspan="9">edits (6)</th></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq008 2026-12-25 edits align a row of nodes (pick by node, window or whole floor; three target lines; preview)      sonnet open">
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq008 2026-12-25 edits align a row of nodes (pick by node, window or whole floor; three target lines; preview)   test:tests/test_edits.py 2026-12-25  sonnet closed">
 <td class="id nw"><b>RQ008</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
 <td class="ask">Align a row of nodes (pick by node, window or whole floor; three target lines; preview)</td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
-<td><div><span class="g-none">–</span></div></td>
-<td></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edits.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ008" aria-label="Reviewed RQ008"></td></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq009 2026-12-25 edits split an element, two ways      sonnet open">
+<tr class="item question" data-status="question" data-area="edits" data-model="sonnet" data-text="rq009 2026-12-25 edits split an element, two ways  runs through: built. stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line.    sonnet question">
 <td class="id nw"><b>RQ009</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
-<td class="ask">Split an element, two ways</td>
+<td class="ask">Split an element, two ways<div class="note"><b>Answer:</b> Runs through: built. Stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line.</div></td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
+<td><span class="badge s-question">? question</span></td>
 <td><div><span class="g-none">–</span></div></td>
 <td></td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ009" aria-label="Reviewed RQ009"></td></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq010 2026-12-25 edits merge elements, two ways      sonnet open">
+<tr class="item question" data-status="question" data-area="edits" data-model="sonnet" data-text="rq010 2026-12-25 edits merge elements, two ways  whole line: built. only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg.    sonnet question">
 <td class="id nw"><b>RQ010</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
-<td class="ask">Merge elements, two ways</td>
+<td class="ask">Merge elements, two ways<div class="note"><b>Answer:</b> Whole line: built. Only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg.</div></td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
+<td><span class="badge s-question">? question</span></td>
 <td><div><span class="g-none">–</span></div></td>
 <td></td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ010" aria-label="Reviewed RQ010"></td></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq011 2026-12-25 edits edits follow the mesh rules, refused with the reason; lowest engine price      sonnet open">
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq011 2026-12-25 edits edits follow the mesh rules, refused with the reason; lowest engine price   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
 <td class="id nw"><b>RQ011</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
 <td class="ask">Edits follow the mesh rules, refused with the reason; lowest engine price</td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
-<td><div><span class="g-none">–</span></div></td>
-<td></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ011" aria-label="Reviewed RQ011"></td></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq012 2026-12-25 edits say what changed after each edit      sonnet open">
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq012 2026-12-25 edits say what changed after each edit   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
 <td class="id nw"><b>RQ012</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
 <td class="ask">Say what changed after each edit</td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
-<td><div><span class="g-none">–</span></div></td>
-<td></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ012" aria-label="Reviewed RQ012"></td></tr>
-<tr class="item open" data-status="open" data-area="edits" data-model="sonnet" data-text="rq013 2026-12-25 edits undo and redo per edit; edited mesh saved as its own version      sonnet open">
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq013 2026-12-25 edits undo and redo per edit; edited mesh saved as its own version   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
 <td class="id nw"><b>RQ013</b></td>
 <td class="nw">2026-12-25</td><td>edits</td>
 <td class="ask">Undo and redo per edit; edited mesh saved as its own version</td>
 <td><span class="badge m-sonnet">sonnet</span></td>
-<td><span class="badge s-open">open</span></td>
-<td><div><span class="g-none">–</span></div></td>
-<td></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
 <td class="nw"><input type="checkbox" class="rv" data-id="RQ013" aria-label="Reviewed RQ013"></td></tr>
 </tbody></table>
 <script>

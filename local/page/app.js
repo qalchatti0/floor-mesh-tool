@@ -2,7 +2,7 @@
 const MT = {
   project:null,                 /* project_view from the server */
   floorId:null, view:null,      /* floor_view of the level shown */
-  run:null, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
+  run:null, edit:null, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
   layers:{shells:true, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
   open:{report:true},           /* side panel sections that are unfolded */
   defaults:{}, projectsDir:''
@@ -56,13 +56,13 @@ async function showFloor(id, keepRun){
   const same = MT.floorId === +id;
   const v = await api('floor/view', {floor_id:+id}); if(!v) return;
   MT.floorId = +id; MT.view = v;
-  if(!same){ MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; MT.run = null;
+  if(!same){ stopEdit(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; MT.run = null;
     const ok = v.runs.find(r => r.status === 'SUCCEEDED'); if(ok) await loadRun(ok.id); }
   else if(keepRun != null) await loadRun(keepRun);
   fillLevels(); render(!same);
 }
 async function loadRun(id){ if(id == null){ MT.run = null; return; } const r = await api('run/show', {run_id:id}); MT.run = r ? r.run : null; }
-async function showRun(id){ await loadRun(id); render(); }
+async function showRun(id){ stopEdit(); await loadRun(id); render(); }
 
 /* ---------- the run ---------- */
 function source(){ const v = MT.view, s = MT.project.settings.column_source;
@@ -72,6 +72,7 @@ async function setSetting(changes){ const r = await api('settings/set', {changes
 
 async function runMesh(){
   if(!MT.view) return say('Open a project and load a model first', true);
+  stopEdit();
   if(MT.job && MT.job.state === 'RUNNING') return say(MT.job.story_label + ' is still being meshed. Wait for it or cancel it first.', true);
   const edits = lineEdits(), v = MT.view;
   const request = {column_source:source(), openings:MT.ticked, opening_list_id:v.opening_list ? v.opening_list.id : null, line_edits:edits,
@@ -108,13 +109,15 @@ async function watchJob(){
   tick();
 }
 async function cancelRun(){ if(MT.job) await api('run/cancel', {id:MT.job.id}); }
-function undoMesh(){ MT.run = null; MT.pending = []; MT.compare = null; render(); say('Mesh hidden. The runs stay in History.'); }
+function undoMesh(){ stopEdit(); MT.run = null; MT.pending = []; MT.compare = null; render(); say('Mesh hidden. The runs stay in History.'); }
 
 /* ---------- bars ---------- */
 function bars(){
   const has = !!MT.view, running = !!(MT.job && MT.job.state === 'RUNNING'), ok = !!(MT.run && MT.run.status === 'SUCCEEDED');
   TK.chrome.set('run', {disabled:!has || running}); TK.chrome.set('cancel', {disabled:!running});
   TK.chrome.set('unmesh', {disabled:!MT.run}); TK.chrome.set('export2', {disabled:!ok});
+  TK.chrome.set('align', {disabled:!ok || running}); TK.chrome.set('split', {disabled:!ok || running}); TK.chrome.set('merge', {disabled:!ok || running});
+  TK.chrome.set('undoedit', {disabled:!ok || !MT.run.can_undo}); TK.chrome.set('redoedit', {disabled:!ok || !MT.run.can_redo});
   TK.chrome.set('loadmodel', {disabled:!MT.project}); TK.chrome.set('loadp3d', {disabled:!MT.project}); TK.chrome.set('loadtext', {disabled:!MT.project});
 }
 function render(fit){ plan(fit); panel(); bars(); }

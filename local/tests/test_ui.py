@@ -170,3 +170,63 @@ def test_every_command(served):
         page.wait_for_function("MT.project && MT.project.name === 'proj' && MT.view")
         assert errors == []
         b.close()
+
+
+def test_edit_commands_on_the_page(served):
+    url, data, tmp = served
+    shots = os.environ.get("MT_SHOTS")
+    from test_edit_service import project_with_mesh
+    p_, fid, rid = project_with_mesh(tmp)
+    with pw.sync_playwright() as p:
+        b = browser_of(p)
+        page = b.new_page(viewport={"width": 1500, "height": 850})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.wait_for_selector("body[data-ready]")
+        page.keyboard.press("Control+O")
+        page.fill("#mtFolder", p_.folder)
+        page.click("#mtOk")
+        page.wait_for_function("MT.run && MT.run.elements.length === 12")
+
+        def msg(text):
+            page.wait_for_function("t => document.getElementById('mtMsg').textContent.includes(t)", arg=text, timeout=30000)
+
+        def click(x, y):                       # a point of the plan, in inches
+            at = page.evaluate("([x, y]) => { const s = document.getElementById('mtSvg'), p = s.createSVGPoint(); p.x = x; p.y = -y;"
+                               " const q = p.matrixTransform(s.getScreenCTM()); return [q.x, q.y]; }", [x, y])
+            page.mouse.click(*at)
+
+        page.keyboard.press("s")
+        msg("Split: click an element")
+        click(375, 260)
+        msg("Split: elements 12 → 15")
+        page.keyboard.press("Control+z")
+        msg("Undone")
+        assert page.evaluate("MT.run.elements.length") == 12
+        page.keyboard.press("Control+y")
+        msg("Redone")
+        page.keyboard.press("Escape")
+        page.keyboard.press("m")
+        click(125, 125)
+        click(125, 375)
+        msg("2 picked")
+        page.keyboard.press("Enter")
+        msg("Merge: elements 15")
+        page.keyboard.press("Escape")
+        page.keyboard.press("a")
+        page.select_option("#mtOpt_target", "value")
+        page.fill("#mtOpt_value", "520")
+        page.press("#mtOpt_value", "Enter")
+        page.fill("#mtOpt_tol", "25")
+        page.press("#mtOpt_tol", "Enter")
+        click(0, 500)
+        page.click("#mtApply")
+        msg("would move")
+        if shots:
+            page.screenshot(path=os.path.join(shots, "align.png"))
+        page.keyboard.press("q")
+        msg("click a node")
+        page.keyboard.press("Escape")
+        assert errors == []
+        b.close()

@@ -24,6 +24,7 @@ PROJECTS = os.path.join(LOCAL, "Projects")
 KIT = os.environ.get("MT_KIT") or os.path.abspath(os.path.join(LOCAL, "..", "..", "_ToolKit"))
 sys.path.insert(0, HERE)
 
+import edit_service
 import service                                  # noqa: E402
 from project import Project, Refused, read, write   # noqa: E402
 
@@ -107,6 +108,9 @@ ROUTES = {
     "run/cancel": lambda b: {"job": service.cancel_job(b["id"])},
     "run/show": lambda b: {"run": service.full_run(_p(b), b["run_id"])},
     "run/delete": lambda b: service.delete_run(_p(b), b["run_id"]) or {"ok": True},
+    "edit/preview": lambda b: edit_service.preview(_p(b), b["run_id"], b.get("spec") or {}),
+    "edit/apply": lambda b: edit_service.apply(_p(b), b["run_id"], b.get("spec") or {}),
+    "edit/step": lambda b: edit_service.step(_p(b), b["run_id"], 1 if b.get("by", 0) > 0 else -1),
     "run/compare": lambda b: service.compare(_p(b), b["a"], b["b"]),
     "copy/check": lambda b: service.layout_check(_p(b), b["floor_id"], b.get("source_floor_id"), b.get("source_run_id")),
     "copy/run": lambda b: {"run": service.copy_from(_p(b), b["floor_id"], b["source_run_id"])},
