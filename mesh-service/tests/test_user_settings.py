@@ -19,3 +19,15 @@ def test_user_settings_defaults_and_ranges(rect_floor):
         assert r.status_code == 422, bad
     for good in ({"edge_max_side": 1000}, {"min_strip": 400}):
         assert client.post("/mesh", json={"floor": rect_floor, "params": {"target_size": 300, "snap_tol": 100, **good}}).status_code == 200
+
+
+def test_a_line_may_stop_at_a_wall_unless_it_is_switched_off(rect_floor):
+    """wall_stops goes through /mesh and /map like the other settings, and the run says which it used."""
+    ask = {"target_size": 300, "snap_tol": 100}
+    on = client.post("/mesh", json={"floor": rect_floor, "params": ask}).json()
+    off = client.post("/mesh", json={"floor": rect_floor, "params": {**ask, "wall_stops": False}}).json()
+    assert on["params"]["wall_stops"] is True and off["params"]["wall_stops"] is False
+    r = client.post("/map", json={"source_floor": rect_floor, "target_floor": rect_floor, "params": {**ask, "wall_stops": False},
+                                  "source_mesh": {"nodes": off["nodes"], "elements": off["elements"]}})
+    assert r.status_code == 200 and r.json()["status"] == "SUCCEEDED"
+    assert client.post("/mesh", json={"floor": rect_floor, "params": {**ask, "wall_stops": "maybe"}}).status_code == 422

@@ -22,6 +22,10 @@ export function defaultOffSections(floor) {
   return slabTypes(floor).map((t) => t.section).filter((s) => /dummy/i.test(s))
 }
 
+// what a stored run left out, so the plan shades it again after a reload; null = a run from before slab parts could be left out
+export const offOfRun = (params) => (Array.isArray(params?.exclude_slab_uids)
+  ? { sections: [...(params.exclude_sections || [])], uids: params.exclude_slab_uids.map(String) } : null)
+
 // uids of every shell that is not meshed
 export function leftOutUids(floor, offSections, offUids) {
   const off = new Set(offSections)

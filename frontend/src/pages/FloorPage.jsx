@@ -30,7 +30,7 @@ import RunProgress from '../components/RunProgress.jsx'
 import ColumnAdvice from '../components/ColumnAdvice.jsx'
 import SlabTypesPanel from '../components/SlabTypesPanel.jsx'
 import { columnExclusions, shownColumns, suspectColumns } from '../lib/columns.js'
-import { defaultOffSections, leftOutUids, nothingToMesh, slabExclusions, toggle } from '../lib/slabTypes.js'
+import { defaultOffSections, leftOutUids, nothingToMesh, offOfRun, slabExclusions, toggle } from '../lib/slabTypes.js'
 import LineEditPanel from '../components/LineEditPanel.jsx'
 import RunHistory from '../components/RunHistory.jsx'
 import RunReport from '../components/RunReport.jsx'
@@ -78,7 +78,6 @@ export default function FloorPage() {
       .then(([f, r, j]) => {
         if (cancelled) return
         setFloor(f.floor)
-        setSlabOff({ sections: defaultOffSections(f.floor), uids: [] })
         setColumnList(f.column_list)
         setOpeningList(f.opening_list)
         setTicked(defaultTicks(f.opening_list))
@@ -86,6 +85,7 @@ export default function FloorPage() {
         setJob(j.job)          // a run started before this page was opened
         setRuns(r.runs)
         const firstOk = r.runs.find((x) => x.status === 'SUCCEEDED')
+        setSlabOff(offOfRun(firstOk?.params) || { sections: defaultOffSections(f.floor), uids: [] })
         if (firstOk) setSelectedId(firstOk.id)
       })
       .catch((e) => { if (!cancelled) setError(e.message) })

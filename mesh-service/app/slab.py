@@ -123,12 +123,13 @@ def _leave_out(floor, sections, uids, near, near_column, notes):
     return {**floor, "shells": keep, "plan_columns": cols, "plan_segments": segs, "openings": ops}, doubtful
 
 
-def _gone(kind, g, notes):
-    """The note for a column, wall or beam that goes with the slab it stands on. Returns False."""
+def _gone(kind, g, notes, close=False):
+    """The note for a column, wall or beam that goes with the slab it stands on (close: the edge could have gone out to it and did not). Returns False."""
+    why = "stands on slab that is left out" + (", close to the slab that stays, but the mesh edge did not reach it" if close else "")
     if kind == "COLUMN":
-        notes.append({"kind": kind, "uid": g["uid"], "x": g["x"], "y": g["y"], "reason": "stands on slab that is left out: no node for it"})
+        notes.append({"kind": kind, "uid": g["uid"], "x": g["x"], "y": g["y"], "reason": why + ": no node for it"})
     else:
-        notes.append({"kind": kind, "uid": g["uid"], "x": (g["x1"] + g["x2"]) / 2, "y": (g["y1"] + g["y2"]) / 2, "reason": "stands on slab that is left out: no mesh line for it"})
+        notes.append({"kind": kind, "uid": g["uid"], "x": (g["x1"] + g["x2"]) / 2, "y": (g["y1"] + g["y2"]) / 2, "reason": why + ": no mesh line for it"})
     return False
 
 
@@ -136,8 +137,8 @@ def _not_reached(floor, doubtful, notes):
     """The edges have settled: a column or wall on left-out slab that none of them went out to goes too, with its note."""
     pts = _points(floor)
     room = unary_union([_poly(sh, pts) for sh in floor["shells"]]).buffer(ON)
-    cols = [c for c in floor["plan_columns"] if ("COLUMN", str(c["uid"])) not in doubtful or room.covers(Point(c["x"], c["y"])) or _gone("COLUMN", c, notes)]
-    segs = [g for g in floor["plan_segments"] if (g["kind"], str(g["uid"])) not in doubtful or room.intersects(_line(g)) or _gone(g["kind"], g, notes)]
+    cols = [c for c in floor["plan_columns"] if ("COLUMN", str(c["uid"])) not in doubtful or room.covers(Point(c["x"], c["y"])) or _gone("COLUMN", c, notes, True)]
+    segs = [g for g in floor["plan_segments"] if (g["kind"], str(g["uid"])) not in doubtful or room.intersects(_line(g)) or _gone(g["kind"], g, notes, True)]
     return {**floor, "plan_columns": cols, "plan_segments": segs}
 
 
