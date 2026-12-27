@@ -54,5 +54,6 @@ function bars(){
   if(s.note) say(s.note, true);
   if(v && s.restored) say(`Came back to the work not yet saved in ${MT.file.file || v.name}. Ctrl+S saves it.`);
   if(s.job){ MT.job = s.job; watchJob(); }
+  if(s.tries){ OPT.job = s.tries; panel(); tryWatch(s.tries.id); }
   document.body.dataset.ready = '1';
 })();

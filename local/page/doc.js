@@ -62,12 +62,12 @@ async function historyStep(by){
   shown(); render(); later_(); say((by < 0 ? 'Undone: ' : 'Redone: ') + r.what);
 }
 async function undoAutoMesh(){
-  const d = MT.doc; if(!d || d.autoAt() < 0) return say('No auto mesh to undo on this floor'); const n = d.pos - 1 - d.autoAt();
+  unpeek(); const d = MT.doc; if(!d || d.autoAt() < 0) return say('No auto mesh to undo on this floor'); const n = d.pos - 1 - d.autoAt();
   const r = await docStep(x => x.undoAuto()); if(!r) return; shown(); render(); later_(); say('Undone: Auto mesh' + (n ? ` and ${n} edit${n > 1 ? 's' : ''} after it` : ''));
 }
 /* a run that finished, or a mesh picked from the list, becomes the mesh shown: one step */
 async function showMesh(what, id, auto){
-  const d = MT.doc; if(!d.meshes.has(id)){ const r = await api('run/show', {run_id:id}); if(!r || MT.doc !== d) return false; keepRun(id, r.run); }
+  unpeek(); const d = MT.doc; if(!d.meshes.has(id)){ const r = await api('run/show', {run_id:id}); if(!r || MT.doc !== d) return false; keepRun(id, r.run); }
   const key = Object.keys(DRAWN.sync.versions).find(k => DRAWN.sync.versions[k] === id), ver = key || id; if(key && !d.meshes.has(key)){ DRAWN.meta.set(key, DRAWN.meta.get(id)); d.meshes.set(key, d.meshes.get(id)); }
   if(d.ver === ver) return true; d.swap(what, ver, !!key || (DRAWN.meta.get(id) || {}).kind === 'EDIT', d.meshes.get(ver), auto); shown(); render(); return true;
 }

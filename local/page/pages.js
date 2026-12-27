@@ -15,12 +15,12 @@ function tabs(){
   t.querySelectorAll('.mt-tab').forEach(b => b.classList.toggle('on', b.id === 'tab-' + (MT.page || MT.tab)));
 }
 function setTab(tab){
-  if(MT.page) closePage();
+  if(MT.page) closePage(); if(tab !== 'auto') unpeek();
   if(tab === 'auto') CMD.leave();
   MT.tab = tab; render();
 }
 function openPage(name){
-  CMD.leave(); MT.lineTool = null;
+  CMD.leave(); unpeek(); MT.lineTool = null;
   if(!MT.pages.includes(name)) MT.pages.push(name);
   MT.page = name; $('mtWork').hidden = true; const el = $('mtPage'); el.hidden = false; el.innerHTML = '';
   (name === 'import' ? importPage : exportPage)(el);

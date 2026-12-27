@@ -160,9 +160,9 @@ def test_every_key(served):
         assert title() == "Delete"
         s.press("Escape")
         s.press("u")
-        s.said("No unfinished places yet")
+        s.said("Unfinished places hidden")
         s.press("n")
-        s.said("No next unfinished place")
+        s.said("No unfinished places")
         for key, word, box in (("F3", "Snap off", "#mt-snap"), ("F8", "Ortho on", "#mt-ortho")):
             before = page.get_attribute(box, "class")
             s.press(key)

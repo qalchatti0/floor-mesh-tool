@@ -76,7 +76,7 @@ ROUTES = {
     "drawn/even": lambda p, b: even(p, b["floor_id"], b),
     "copy/like": lambda p, b: {"floors": copyfloors.like(p, b["floor_id"])},
     "copy/to": lambda p, b: {"done": copyfloors.copy(p, b["floor_id"], [int(f) for f in b.get("targets") or []], bool(b.get("also_delete")))},
-    "tries/start": lambda p, b: optimize.start(p, b["floor_id"], b.get("change")),
+    "tries/start": lambda p, b: optimize.start(p, b["floor_id"], b.get("change"), b.get("request")),
     "tries/view": lambda p, b: optimize.view(b["id"]),
     "tries/stop": lambda p, b: optimize.stop(b["id"]),
     "tries/show": lambda p, b: {"run": optimize.show(b["id"], b["i"])},

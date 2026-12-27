@@ -79,12 +79,12 @@ def one(path, auto, options=None):
     with tempfile.TemporaryDirectory() as tmp:
         p = Project.create(os.path.join(tmp, "p"))
         fid = service.add_floors(p, [floor])["floors"][0]["id"]
-        found = service.check_columns(p, fid)["suspects"]
-        service.set_settings(p, {"column_choices": {c["key"]: c.get("section") == "DriftRecorder" for c in found},
-                                 "mesh_dummy_sections": [s["section"] for s in floor["shells"] if service.is_dummy_slab(s.get("section"))],
+        service.set_settings(p, {"mesh_dummy_sections": [s["section"] for s in floor["shells"] if service.is_dummy_slab(s.get("section"))],
                                  "exclude_slab_sections": types, **({"slab_edge_tol": web["edge_tol"], "wall_stops": options == "on"} if options else {})})
         if parts:                                      # as the page does it: one edit of the level
             drawn.level(p, fid).take([{"no": 1, "op": "do", "step": {"what": "Delete", "d": {"n": [], "f": [], "s": {"out": [dict(drawn.EMPTY), {**drawn.EMPTY, "slab": parts}]}}}}])
+        found = service.check_columns(p, fid)["suspects"]          # asked last: slab left out takes its columns with it
+        service.set_settings(p, {"column_choices": {c["key"]: c.get("section") == "DriftRecorder" for c in found}})
         run = p.run(service.mesh_and_store(p, service.prepare(p, fid, {"auto_tune": auto})), fid)
     out = {"floor": name, "options": options, "types_out": types, "parts_out": parts, "auto": auto, "status": ref["status"], "removed": sum(c.get("section") == "DriftRecorder" for c in found),
            "kept_suspects": sum(c.get("section") != "DriftRecorder" for c in found), "seconds": round(time.time() - t0, 1)}

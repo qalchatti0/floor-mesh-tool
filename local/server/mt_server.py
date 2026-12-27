@@ -26,6 +26,7 @@ sys.path.insert(0, HERE)
 
 import draw_service                             # noqa: E402
 import drawn
+import optimize
 import projectfile
 import service                                  # noqa: E402
 from project import Project, Refused, read          # noqa: E402
@@ -80,7 +81,7 @@ def state(body) -> dict:
             projectfile.switch(root, p)
             folder = p.folder
         have = projectfile.info(folder)
-    return {"last": folder, "note": note, "restored": have["work"], "projects_dir": PROJECTS, "defaults": service.DEFAULTS, "job": _job_of_active()}
+    return {"last": folder, "note": note, "restored": have["work"], "projects_dir": PROJECTS, "defaults": service.DEFAULTS, "job": _job_of_active(), "tries": _tries()}
 
 
 state.start = None
@@ -88,7 +89,12 @@ state.start = None
 
 def _job_of_active():
     j = service.active_job()
-    return j and service.job_view(j)
+    return j and j.get("kind") != "TRIES" and service.job_view(j) or None
+
+
+def _tries():
+    j = service.active_job()
+    return optimize.view(j["id"]) if j and j.get("kind") == "TRIES" else None
 
 
 def _p(body) -> Project:

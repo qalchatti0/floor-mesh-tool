@@ -51,6 +51,8 @@ function frame(){
   else if(d && d.moved && c.box) over(DR.box(d.p, world(ev), world(ev)[0] < d.p[0] ? 'bx cross' : 'bx'));
   else if(!d && c.hover) c.hover(world(ev), ev);
 }
+/* what the plan shows with the pointer off it: the picks and shades of the running command, no hover marks */
+function rest(ev){ const c = active(); if(!c || !c.hover || c === CMD.all.line || !CMD.meshOk() && !c.before) return over(''); c.hover([1e9, 1e9], ev); }
 const rehover = () => { if(!MOUSE.frame) MOUSE.frame = requestAnimationFrame(frame); };
 function initPointer(){
   const v = $('mtView');
@@ -63,7 +65,7 @@ function initPointer(){
   }, true);
   v.addEventListener('pointerdown', ev => { if(ev.button !== 2) return; const c = active(); if(!c || (c.right && CMD.ready(c) && c.right(world(ev), ev) === true)) return; if(MOUSE.down){ MOUSE.down = null; if(c.back) c.back(); } CMD.leave(); });
   v.addEventListener('pointermove', ev => { const d = MOUSE.down; if(d && !d.moved && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4) d.moved = true; MOUSE.last = ev; rehover(); });
-  v.addEventListener('pointerleave', () => { if(!MOUSE.down){ MOUSE.last = null; over(MT.view && MT.tab === 'draw' && mesh() ? picked(SEL) : ''); $('mtAt').textContent = ''; } });
+  v.addEventListener('pointerleave', ev => { if(!MOUSE.down){ MOUSE.last = null; if(MT.view) rest(ev); else over(''); $('mtAt').textContent = ''; } });
   v.addEventListener('pointercancel', () => { const c = active(); MOUSE.down = null; if(c && c.back) c.back(); over(''); });
   v.addEventListener('pointerup', ev => {
     const d = MOUSE.down; if(!d || ev.button !== 0) return; MOUSE.down = null; const c = active(), p = world(ev);

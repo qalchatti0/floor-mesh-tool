@@ -8,26 +8,18 @@ const CMD = {
   ready:c => c.before && !c.click || CMD.meshOk() || !!c.noMesh,
   start(id){
     const d = CMD.all[id]; if(!d) return;
-    if(MT.page) closePage();
+    if(MT.page) closePage(); unpeek();
     if(!d.before && !CMD.meshOk()) return say('Run Mesh first', true);
     if(d.tab === 'draw' && MT.tab !== 'draw') setTab('draw');
     if(d.instant){ CMD.last = id; return d.start(); }
     if(CMD.cur && CMD.cur.stop) CMD.cur.stop();
     MT.lineTool = null; CMD.cur = d; CMD.last = id; MT.open.cmd = true;
     if(d.start) d.start();
-    if(d.todo) say(d.label + ': not built yet');
     cursor(); panel(); bars(); prompt_(); over(''); rehover();
   },
   leave(){ if(!CMD.cur) return; const d = CMD.cur; if(d.stop) d.stop(); CMD.cur = null; cursor(); if($('mtPrompt')){ panel(); bars(); prompt_(); over(''); rehover(); } },
   redraw(){ panel(); bars(); prompt_(); rehover(); }
 };
-/* registered with prompt and panel text only: built in the later blocks */
-const todo = (id, key, label, group, text, extra) => CMD.add(id, Object.assign({key, label, tab:'draw', group, todo:true,
-  prompt:() => `${label}: not built yet. ${text}`, panel:h => { h.innerHTML = note(text) + note('Not built yet.'); }, enterText:() => null}, extra || {}));
-todo('line', 'L', 'Draw Line', 'lines', 'Click the start, then the end.');
-todo('even', 'O', 'Even Out', 'elements', 'Drag a box over the area.');
-todo('delete', 'D', 'Delete', 'model', 'Columns, walls or slab parts: click or drag a box.', {before:true});
-todo('copy', 'C', 'Copy To Floors', 'model', 'Tick the floors, then Enter.');
 
 function pressEnter(){
   const c = CMD.cur;
@@ -46,6 +38,7 @@ function initKeys(){
     const field = e.target && e.target.closest && e.target.closest('input,textarea,select');
     if(MT.ask){ if(/^(Shift|Control|Alt|Meta)$/.test(e.key)) return false;
       if(c === 'Y') MT.ask.done('y'); else if(c === 'N') MT.ask.done('n'); else if(c === 'Escape') MT.ask.done(null); return true; }
+    if(!field && !MT.page && typeKey(e)) return true;
     /* Space: held with a drag = pan (the plan does that); tapped = as Enter */
     if(c === 'Space' && !field && !MT.page){ e.preventDefault(); if(!MOUSE.space){ MOUSE.space = true; MOUSE.spaceUsed = false; } return false; }
     const d = CMD.cur;
@@ -59,12 +52,12 @@ function initKeys(){
   TK.keys.bind(['Ctrl+Y', 'Ctrl+Shift+Z'], () => { CMD.start('redo'); }, {desc:'Redo'});
   TK.keys.bind('R', onPlan(() => { if(MT.tab !== 'auto') return say('Run Mesh is on the Auto Mesh tab {Alt+A}'); runMesh(); }), {desc:'Run Mesh'});
   TK.keys.bind('P', onPlan(togglePanel), {desc:'Panel'});
-  TK.keys.bind('U', onPlan(() => say('No unfinished places yet (not built yet)')), {desc:'Unfinished places'});
-  TK.keys.bind('N', onPlan(() => say('No next unfinished place (not built yet)')), {desc:'Next unfinished place'});
+  TK.keys.bind('U', onPlan(toggleUn), {desc:'Unfinished places'});
+  TK.keys.bind('N', onPlan(nextUn), {desc:'Next unfinished place'});
   TK.keys.bind('Alt+A', () => { setTab('auto'); }, {desc:'Auto Mesh'});
   TK.keys.bind('Alt+D', () => { setTab('draw'); }, {desc:'Drawing'});
-  TK.keys.bind('F3', () => { MT.snap = !MT.snap; say('Snap ' + (MT.snap ? 'on' : 'off')); bars(); }, {desc:'Snap', field:true});
-  TK.keys.bind('F8', () => { MT.ortho = !MT.ortho; say('Ortho ' + (MT.ortho ? 'on' : 'off')); bars(); }, {desc:'Ortho', field:true});
+  TK.keys.bind('F3', () => { MT.snap = !MT.snap; say('Snap ' + (MT.snap ? 'on' : 'off')); bars(); rehover(); }, {desc:'Snap', field:true});
+  TK.keys.bind('F8', () => { MT.ortho = !MT.ortho; say('Ortho ' + (MT.ortho ? 'on' : 'off')); bars(); rehover(); }, {desc:'Ortho', field:true});
   TK.keys.bind('Ctrl+Shift+I', () => { openPage('import'); }, {desc:'Import', field:true});
   TK.keys.bind('Ctrl+Shift+E', () => { openPage('export'); }, {desc:'Export', field:true});
   TK.keys.bind('Escape', () => { if(TKFile.menuOpen) return false; pressEsc(); }, {show:false, field:true});

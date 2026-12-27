@@ -110,5 +110,5 @@ function rings_(){ const u = MT.doc && MT.tab === 'draw' && MT.showUn ? MT.doc.u
 function columnsShown(){ const v = MT.view, r = MT.run; return r && r.plan_columns ? r.plan_columns : !r && source() === 'P3D' && v.column_list ? v.column_list.columns : v.floor.plan_columns; }
 function meshName(){
   const v = MT.view; if(!v) return 'No model loaded: File > Import'; const r = MT.run;
-  return `Floor Plan ${v.floor.story_label}: ` + (!r ? 'slab as in the model' : `Mesh #${r.id}${MT.doc && MT.doc.drawn ? ', edited by you' : ''}`);
+  return `Floor Plan ${v.floor.story_label}: ` + (!r ? 'slab as in the model' : r.peek ? r.peek : `Mesh #${r.id}${MT.doc && MT.doc.drawn ? ', edited by you' : ''}`);
 }

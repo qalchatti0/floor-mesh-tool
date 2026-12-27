@@ -21,7 +21,7 @@ CMD.add('select', {key:'V', label:'Select Nodes', tab:'draw', group:'nodes',
   right(p){ const u = near(p); if(u == null || !SEL.delete(u)) return false; picks(); return true; },
   back(){ if(!SEL.size) return false; SEL.clear(); return true; }
 });
-const picks = () => { prompt_(); if(MT.tab === 'draw') enterButton(); rehover(); };
+const picks = () => { prompt_(); enterButton(); rehover(); };
 
 /* ---------- Align {A}: Y = one height, X = one upright line ---------- */
 const AL = {ax:'Y', tol:12, m:null, sel:new Set()};
@@ -68,21 +68,23 @@ function moveHit(p){ const m = mesh(), u = near(p); if(u != null) return {u}; co
 function moveTo(d, p, ev){
   const m = mesh(), mv = new Map(); let g = '';
   if(d.u != null){ const from = m.at(d.u); let q = [...p]; if(MT.ortho) q = Math.abs(p[0] - from[0]) >= Math.abs(p[1] - from[1]) ? [p[0], from[1]] : [from[0], p[1]];
-    if(MT.snap && !ev.altKey) m.topo().nb.get(d.u).forEach(v => { const c = m.at(v); [0, 1].forEach(i => { if(Math.abs(c[i] - q[i]) < px(7) && Math.abs(c[1 - i] - q[1 - i]) > 20 && !(MT.ortho && q[i] === from[i])){ q[i] = c[i];
+    if(typed()) q = typedEnd(from, q);
+    else if(MT.snap && !ev.altKey) m.topo().nb.get(d.u).forEach(v => { const c = m.at(v); [0, 1].forEach(i => { if(Math.abs(c[i] - q[i]) < px(7) && Math.abs(c[1 - i] - q[1 - i]) > 20 && !(MT.ortho && q[i] === from[i])){ q[i] = c[i];
       const lo = Math.min(c[1 - i], q[1 - i]) - 60, hi = Math.max(c[1 - i], q[1 - i]) + 60; g += DR.seg(i ? [lo, c[1]] : [c[0], lo], i ? [hi, c[1]] : [c[0], hi], 'guide'); } }); });
     q = m.slide(d.u, q); mv.set(d.u, q); return {mv, g, t:`x ${inch(q[0] - from[0])}, y ${inch(q[1] - from[1])}`}; }
-  const i = d.h ? 1 : 0, v = p[i] - d.from[i]; d.nodes.forEach(u => { const q = [...m.at(u)]; q[i] += v; mv.set(u, m.slide(u, q)); });
+  const i = d.h ? 1 : 0, w = typed(); let v = p[i] - d.from[i]; if(w) v = (v < 0 ? -1 : 1) * w[0]; d.nodes.forEach(u => { const q = [...m.at(u)]; q[i] += v; mv.set(u, m.slide(u, q)); });
   return {mv, g, t:(d.h ? (v > 0 ? 'up ' : 'down ') : (v > 0 ? 'right ' : 'left ')) + inch(v)};
 }
 CMD.add('move', {key:'M', label:'Move', tab:'draw', group:'nodes',
-  stop(){ MV.d = null; label(); }, prompt:() => 'Move: hold a node and drag it, or hold a line and drag the whole line   [Alt = no snap]',
+  stop(){ MV.d = null; TY.t = ''; label(); }, prompt:() => 'Move: hold a node and drag it, or hold a line and drag the whole line   [Alt = no snap, a number = the distance]',
+  typing:() => !!MV.d, typed(){ const p = MOUSE.last; MOUSE.down = null; if(p) CMD.all.move.up(world(p), p); },
   panel:h => { h.innerHTML = note('A line moves square to itself. Its nodes on a column, wall or slab corner stay, the line bends to them.'); },
   hover(p){ const m = mesh(), h = moveHit(p); cursor(h ? h.u != null ? 'move' : h.h ? 'ns-resize' : 'ew-resize' : ''); if(!h) return over('');
     over(h.u != null ? [...m.nf.get(h.u)].map(id => DR.poly(m.ring(m.F.get(id)), 'ho')).join('') + DR.dot(m.at(h.u), 6, 'hv full') : DR.sides(m, h.L, 'hl')); },
-  down(p){ const h = moveHit(p); if(!h) return false; MV.d = Object.assign(h, {from:h.u != null ? [...at_(h.u)] : p, nodes:h.L ? MeshDoc.Mesh.nodesOf(h.L).filter(u => !mesh().held(u)) : null}); return true; },
-  move(p, ev){ if(!MV.d) return; const r = moveTo(MV.d, p, ev); over(r.g + DR.shades(mesh(), r.mv)); label(ev, r.t); },
-  up(p, ev){ const d = MV.d; MV.d = null; label(); if(!d) return; const r = moveTo(d, p, ev); edit(x => x.move(d.u != null ? 'Move node' : 'Move line', r.mv, d.u != null ? 'done' : ''), d.u != null ? 'Not moved: a node on a slab corner stays' : 'Not moved: every node of this line is held'); },
-  back(){ if(!MV.d) return false; MV.d = null; label(); return true; }, after(){ MV.d = null; label(); }
+  down(p){ const h = moveHit(p); TY.t = ''; if(!h) return false; MV.d = Object.assign(h, {from:h.u != null ? [...at_(h.u)] : p, nodes:h.L ? MeshDoc.Mesh.nodesOf(h.L).filter(u => !mesh().held(u)) : null}); return true; },
+  move(p, ev){ if(!MV.d) return; const r = moveTo(MV.d, p, ev); over(r.g + DR.shades(mesh(), r.mv)); label(ev, TY.t || r.t); },
+  up(p, ev){ const d = MV.d; MV.d = null; label(); if(!d) return; const r = moveTo(d, p, ev); TY.t = ''; edit(x => x.move(d.u != null ? 'Move node' : 'Move line', r.mv, d.u != null ? 'done' : ''), d.u != null ? 'Not moved: a node on a slab corner stays' : 'Not moved: every node of this line is held'); },
+  back(){ if(!MV.d) return false; MV.d = null; TY.t = ''; label(); return true; }, after(){ MV.d = null; TY.t = ''; label(); }
 });
 
 /* ---------- Split {X}: the new line through the side nearest the pointer; Shift = through the whole row ---------- */

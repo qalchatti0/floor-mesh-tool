@@ -10,7 +10,7 @@ function verdict(){
   if(!MT.view) return '<span>No model loaded</span>';
   if(!r) return `<span>${esc(MT.view.floor.story_label)}: not meshed yet</span>`;
   if(r.status !== 'SUCCEEDED') return `<span class="tk-ng">✗ Run #${r.id} ${esc(r.status)}</span>`;
-  const n = MT.doc.mesh ? MT.doc.mesh.F.size : 0, m = r.metrics;
+  const n = MT.doc.mesh ? MT.doc.mesh.F.size : 0, m = r.metrics; if(r.peek) return `<span>${esc(r.peek)} · ${n} elements</span>`;
   if(MT.doc.drawn && (!m || DRAWN.at !== MT.doc.no)) return `<span>Mesh #${r.id}, edited by you · ${n} elements</span>`;
   const bad = m.broken_rules || [];
   return bad.length ? `<span class="tk-ng">✗ Run #${r.id}: ${bad.length} rule(s) broken · ${n} elements</span>` : `<span class="tk-ok">✓ Run #${r.id}: every mesh rule passes · ${n} elements</span>`;
@@ -84,9 +84,10 @@ function partTick(uid, on){
     : d.deleteOut('slab', [uid], 'Slab part left out'));
 }
 /* the row under the pointer outlines its part on the plan */
+let parted = false;
 function partHover(e){
   const row = e && e.target.closest('[data-part]'), s = row && MT.view.floor.shells.find(x => String(x.uid) === row.dataset.part);
-  over(s ? DR.poly(shellRing(s), 'ho') : '');
+  if(s){ parted = true; over(DR.poly(shellRing(s), 'ho')); } else if(parted){ parted = false; rest(e); }
 }
 function columnsBody(){
   const v = MT.view; if(!v) return note('No columns yet.');
@@ -196,19 +197,20 @@ function panel(){
   const top = side.scrollTop, all = ids.every(k => MT.open[k]);
   let h = `<div id="mtHead"><button type="button" data-act="expand">${all ? 'Collapse All' : 'Expand All'}</button><div class="verdict">${verdict()}</div></div>`;
   if(MT.tab === 'auto'){
+    if(CMD.cur) h += cmdSection();
     const s = MT.project.settings, v = MT.view, off = v ? slabsLeftOut(v.floor) : new Set(), types = slabTypes();
     h += section('settings', 'Mesh Settings', v ? `tolerance ${s.slab_edge_tol} in` : '', settingsBody) +
       section('slab', 'Slab Types', v ? `${types.filter(n => !off.has(n)).length} of ${types.length} meshed` : '', slabBody) +
-      section('openings', 'Openings', v ? `${MT.ticked.length} cut` : '', openingsBody) +
-      section('cols', 'Columns And Walls', v ? `${v.floor.plan_columns.length - v.floor.plan_columns.filter(onLeftOut(v.floor, {sections:off, uids:MT.doc.floor.out.slab, tol:s.slab_edge_tol})).length} columns` : '', columnsBody) +
+      section('openings', 'Openings', v ? `${MT.ticked.length + holesOn()} cut` : '', () => openingsBody() + holesBody()) +
+      section('cols', 'Columns And Walls', v ? `${v.floor.plan_columns.length - v.floor.plan_columns.filter(onLeftOut(v.floor, {sections:off, uids:MT.doc.floor.out.slab, tol:s.slab_edge_tol})).length} columns` : '', () => goneBody() + columnsBody()) +
       section('vers', 'Meshes Of This Floor', v ? (v.runs.length ? `${v.runs.length} run(s)` : 'none') : '', meshesBody) +
-      section('opt', 'Optimize', 'tries several settings', () => note('Not built yet: it will try several settings one after another.')) + section('leg', 'Legend', '', legendBody);
+      section('opt', 'Optimize', optHead(), optBody) + section('leg', 'Legend', '', legendBody);
   } else {
-    h += cmdSection() + section('un', 'Unfinished Places', 'none', () => note('Not built yet: unfinished places will be listed here.')) +
+    h += cmdSection() + section('un', 'Unfinished Places', unList().length || 'none', unBody) +
       section('leg', 'Legend', '', legendBody);
   }
   side.innerHTML = h;
-  if(MT.tab === 'draw') fillCmd();
+  if(MT.tab === 'draw' || CMD.cur) fillCmd();
   side.scrollTop = top;
 }
 function panelBar(){ $('mtPanelBar').innerHTML = `<i>${MT.panel ? '▸' : '◂'}</i><kbd>P</kbd><span>Panel</span>`; }
@@ -231,28 +233,35 @@ function initPanel(){
     else if(d.partTick !== undefined) partTick(d.partTick, t.checked);
     else if(d.sus){ await setSetting({column_choices:{[d.sus]:t.checked}}); render(); }
     else if(d.opt) toggleOpening(d.opt);
+    else if(d.hole) edit(x => x.holeOn(d.hole, t.checked));
+    else if(d.try){ const [k, v] = d.try.split(':'); t.checked ? OPT.pick[k].add(+v) : OPT.pick[k].delete(+v); }
     else if(d.cmp){ const id = +d.cmp; MT.compareIds = t.checked ? [...MT.compareIds.slice(-1), id] : MT.compareIds.filter(x => x !== id); MT.compare = null;
       if(MT.compareIds.length === 2){ const r = await api('run/compare', {a:MT.compareIds[0], b:MT.compareIds[1]}); if(r) MT.compare = r; } panel(); }
     else if(t.id === 'mtCopyFrom'){ t.blur(); MT.copyFrom = +t.value; MT.layout = null; panel(); }
   });
   side.addEventListener('mouseover', e => { if(MT.view && !MT.page) partHover(e); });
-  side.addEventListener('mouseleave', () => { if(MT.view) over(''); });
+  side.addEventListener('mouseleave', e => { if(MT.view && !MT.page && parted){ parted = false; rest(e); } });
   side.addEventListener('keydown', e => { if(e.key === 'Enter' && e.target.matches('input[type=text]')){ e.stopPropagation(); e.target.blur(); } });
   side.addEventListener('click', async e => {
     if(e.target.matches('input,select,label')) return;
     const b = e.target.closest('button'); if(b) b.blur();
-    const t = e.target.closest('[data-fold],[data-act],[data-step],[data-line],[data-unline],[data-del],tr[data-run]'); if(!t) return;
+    const t = e.target.closest('[data-fold],[data-act],[data-step],[data-line],[data-unline],[data-del],tr[data-run],tr[data-tryrow],li[data-un]'); if(!t) return;
     const d = t.dataset;
     if(d.fold){ MT.open[d.fold] = !MT.open[d.fold]; return panel(); }
     if(d.step){ const i = $('mtS_' + d.step); return setNumber(d.step, +(((+i.value || 0) + STEP[d.step]*(+d.by)).toFixed(4))); }
     if(d.del !== undefined) return deleteRun(+d.del);
     if(d.run !== undefined) return showRun(+d.run);
+    if(d.un !== undefined) return goUn(+d.un);
+    if(d.tryrow !== undefined) return tryShow(+d.tryrow);
     if(d.line){ const [axis, type] = d.line.split(':'), o = MT.lineTool; CMD.leave(); MT.lineTool = o && o.axis === axis && o.type === type ? null : {axis, type}; return panel(); }
     if(d.unline !== undefined){ MT.pending.splice(+d.unline, 1); plan(); return panel(); }
     const act = d.act;
     if(act === 'expand'){ const ids = SECTIONS[MT.tab], open = !ids.every(k => MT.open[k]); ids.forEach(k => MT.open[k] = open); return panel(); }
     if(act === 'enter') return pressEnter();
     if(act === 'run') return runMesh();
+    if(act === 'tryStart') return tryStart();
+    if(act === 'tryUse') return tryUse();
+    if(act === 'tryStop') return api('tries/stop', {id:OPT.job.id});
     if(act === 'cancel') return cancelRun();
     if(act === 'undomesh') return undoAutoMesh();
     if(act === 'export') return openPage('export');

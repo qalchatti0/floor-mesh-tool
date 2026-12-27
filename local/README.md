@@ -46,6 +46,13 @@ The first edit makes a version of its own; a run is never written over. Every ed
 numbered, 0.4 s after the last one (`drawn/` in the project), and the undo steps are in the project file. Python measures
 the finished elements when things are quiet.
 
+Keys: Select `V`, Align `A`, Delete Line `E`, Draw Line `L`, Move `M`, Split `X`, Merge `J`, Delete `D`, Even Out `O`, Copy To
+Floors `C`, Unfinished `U`, Next `N`, Ortho `F8`. A number typed during Draw Line or Move is the length. Delete takes columns, walls,
+slab parts or elements out of this floor, in this tool only. Even Out and Copy work on the server and show first; Enter does it.
+
+Optimize (Panel, Auto Mesh): the ticked settings are tried one after another behind the page, on the columns and openings a mesh run
+would use, without the drawn edits. A click on a row shows that mesh, Use This Mesh takes it.
+
 Mesh Settings: the slab edge tolerance (default 12 in, typed units work) and "Lines may stop at a wall" (on). Slab Types: a tick
 = meshed; under a type with several parts each part has a tick of its own (leaving one out is an edit of the floor: Ctrl+Z takes it
 back). Slab left out is white and dashed; a mesh on the plan shades what its own run left out. Columns that stand only on left-out

@@ -70,7 +70,8 @@ def recommend(rows):
     return best, "; ".join(said[:3]) + (f". {more:,} sq ft more slab is not meshed." if more > 0 else ".")
 
 
-def start(p, floor_id, change):
+def start(p, floor_id, change, request=None):
+    """request: column_source, openings, opening_list_id as in run/start, so a try stands on the same ticked openings as a mesh."""
     with service.lock:
         busy = service.active_job()
         if busy:
@@ -78,7 +79,7 @@ def start(p, floor_id, change):
         tries = plan(p, floor_id, change or {})
         if len(tries) < 2:
             raise Refused("tick at least one other value to try")
-        q = service.prepare(p, floor_id, {})
+        q = service.prepare(p, floor_id, {k: v for k, v in (request or {}).items() if k in ("column_source", "openings", "opening_list_id")})
         job = {"id": uuid.uuid4().hex, "kind": "TRIES", "floor_id": int(floor_id), "story_label": q["floor"]["story_label"], "auto_tune": q["auto"], "state": "RUNNING", "started": time.time(),
                "tries": tries, "rows": [None] * len(tries), "results": [None] * len(tries), "at": 0, "project": p.folder}
         for old in [k for k, j in service.jobs.items() if j.get("kind") == "TRIES"][:-(KEEP - 1) or None]:
@@ -147,6 +148,9 @@ def _run(j, i):
     q, out = j["results"][int(i)]
     result = copy.deepcopy(out)
     params = service._record_openings({**(result.get("params") or q["params"]), **q["extra"], "columns": q["columns"], "run_seconds": q["seconds"]}, q["openings"], result)
+    left = service.left_out_report(q["floor"], q["params"], q["extra"].get("slab_edge_tol", 0), result, q["columns_on_dummy"])
+    if left:
+        params["left_out"] = left
     service._name_dummy_columns(result, q["columns_on_dummy"])
     return service.stored_run(q["floor"], result, params, q["auto"], None, params.get("line_edits") or [])
 

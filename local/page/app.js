@@ -76,7 +76,7 @@ const fileDir = () => MT.file.file ? MT.file.file.replace(/[\\/][^\\/]*$/, '') :
 function showDot(){ const d = $('mtStat'); d.innerHTML = '<i></i>' + (MT.file.dirty ? 'Not saved' : 'Saved'); d.classList.toggle('dirty', MT.file.dirty); }
 async function setProject(v){
   CMD.leave();
-  MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.doc = null; SEL.clear(); MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
+  OPT.job = OPT.back = OPT.i = null; MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.doc = null; SEL.clear(); MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
   showName();
   fillLevels();
   if(v.floors.length) await showFloor(v.floors[0].id); else render(true);
@@ -93,7 +93,7 @@ function fillLevels(){
 }
 function defaultTicks(list){ return list && list.openings ? list.openings.filter(o => o.default_on).map(o => o.uid) : []; }
 async function showFloor(id){
-  const same = MT.floorId === +id; if(!await flush()) return fillLevels();
+  const same = MT.floorId === +id; endPeek(); if(!await flush()) return fillLevels();
   const v = await api('floor/view', {floor_id:+id}); if(!v) return;
   MT.floorId = +id; MT.view = v;
   if(!same){ CMD.leave(); SEL.clear(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; }
@@ -109,12 +109,14 @@ function source(){ const v = MT.view, s = MT.project.settings.column_source;
 function lineEdits(){ return [...((MT.run && MT.run.line_edits) || []), ...MT.pending]; }
 async function setSetting(changes){ const r = await api('settings/set', {changes}); if(!r) return false; MT.project.settings = r.settings; return true; }
 
+/* the columns and the ticked openings: what a run and every try of Optimize start from */
+const inputs = () => ({column_source:source(), openings:MT.ticked, opening_list_id:MT.view.opening_list ? MT.view.opening_list.id : null});
 async function runMesh(){
   if(!MT.view) return say('Load a model first: File > Import', true);
-  CMD.leave();
+  CMD.leave(); unpeek();
   if(busy() || !await flush()) return;
-  const edits = lineEdits(), v = MT.view;
-  const request = {column_source:source(), openings:MT.ticked, opening_list_id:v.opening_list ? v.opening_list.id : null, line_edits:edits,
+  const edits = lineEdits();
+  const request = {...inputs(), line_edits:edits,
     parent_run_id:edits.length && MT.run ? MT.run.id : null};
   const r = await api('run/start', {floor_id:MT.floorId, request}, true);
   if(!r) return;
