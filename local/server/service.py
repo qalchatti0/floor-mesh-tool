@@ -231,6 +231,47 @@ def thicknesses(p: Project) -> list:
 _thick: dict = {}
 
 
+def _psf(ksi) -> str:
+    return f"{round(float(ksi) * 144000, 1):.1f}".removesuffix(".0")
+
+
+def load_names(floor: dict) -> dict:
+    """{shell uid: its loads in words, "SDL 35 + LL 100 psf"}; the live load stands last."""
+    by: dict = {}
+    for q in floor.get("shell_loads", []):
+        by.setdefault(str(q["shell_uid"]), []).append(q)
+    out = {}
+    for s in floor["shells"]:
+        got = sorted(by.get(str(s["uid"]), []), key=lambda q: ("live" in q["pattern"].lower() or q["pattern"].upper() == "LL", q["pattern"], str(q["direction"])))
+        words = [f"{q['pattern']} {_psf(q['load_ksi'])}" + ("" if str(q["direction"]).lower() in ("", "gravity") else f" {q['direction']}") for q in got]
+        out[str(s["uid"])] = " + ".join(words) + " psf" if words else "No load"
+    return out
+
+
+def project_loads(p: Project) -> dict:
+    """{"sets": every load set of the project in one fixed order (lightest first), "usual": the one most of the slab area has}.
+    The same set has the same hatch on every floor; the usual one has none."""
+    key = (p.folder, tuple(p.floor_ids()))
+    if key not in _loads:
+        area: dict = {}
+        for i in p.floor_ids():
+            f = p.floor(i)
+            pts = {q["uid"]: (float(q["x"]), float(q["y"])) for q in f["points"]}
+            names = load_names(f)
+            for s in f["shells"]:
+                xy = [pts[u] for u in (s.get("vertices") or s.get("corners") or []) if u in pts]
+                a = abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(xy, xy[1:] + xy[:1]))) / 2 if len(xy) > 2 else 0.0
+                n = names[str(s["uid"])]
+                area[n] = area.get(n, 0.0) + (0.0 if is_dummy_slab(s.get("section")) else a)
+        order = sorted(area, key=lambda n: (sum(float(x) for x in re.findall(r" (\d+(?:\.\d+)?)(?= |$)", n)), n))
+        _loads.clear()
+        _loads[key] = {"sets": order, "usual": max(order, key=lambda n: area[n]) if order else None}
+    return _loads[key]
+
+
+_loads: dict = {}
+
+
 def delete_floor(p: Project, floor_id):
     with lock:
         p.delete_floor(floor_id)

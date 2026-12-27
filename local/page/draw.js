@@ -34,15 +34,20 @@ function partsOf(f){
   return out;
 }
 const COLOURS = ['#cfe3f7', '#fbe0b4', '#d6f0d2', '#efd5ef', '#d3ecec', '#f2d4d4', '#e0dcf5', '#e4e8c8'];
-/* one colour per thickness of the project, the thinnest first: the same thickness has the same colour on every floor */
-function colourOf(part){ if(!MT.show.thickness || !part) return '#eef2f8'; const k = MT.thick.indexOf(part.thick); return COLOURS[(k < 0 ? 0 : k) % COLOURS.length]; }
-/* the load most of the floor has is not hatched */
-function usualLoad(parts){ const n = {}; parts.forEach(p => n[p.load] = (n[p.load] || 0) + 1); return Object.keys(n).sort((a, b) => n[b] - n[a])[0]; }
+const PINNED = {10:'#cfe3f7', 12:'#fbe0b4'};
+/* one colour per thickness of the project: 10 and 12 in as in the mockup, the others in turn, thinnest first. The same thickness has the same colour on every floor */
+function thickColour(t){ if(t == null) return '#eef2f8'; if(PINNED[t]) return PINNED[t]; const k = MT.thick.filter(x => !PINNED[x]).indexOf(t); return COLOURS[2 + Math.max(k, 0) % (COLOURS.length - 2)]; }
+const colourOf = part => !MT.show.thickness || !part ? '#eef2f8' : thickColour(part.thick);
+/* hatches [angle, spacing in model inches, crossed]: every load set but the usual one (by area, over the project) has its own */
+const HATCHES = [[45, 30], [135, 30], [90, 30], [0, 30], [45, 30, 1], [0, 30, 1], [45, 16], [135, 16], [90, 16], [0, 16], [45, 16, 1], [0, 16, 1]];
+function hatchOf(name){ const k = MT.loads.sets.filter(n => n !== MT.loads.usual).indexOf(name); return k < 0 ? -1 : k % HATCHES.length; }
+const hatchDefs = () => HATCHES.map(([a, w, cross], k) => { const l = (x1, y1, x2, y2) => `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#55606e" stroke-width="1.2"/>`;
+  return `<pattern id="mtHatch${k}" width="${w}" height="${w}" patternUnits="userSpaceOnUse" patternTransform="rotate(${a})">${l(w / 2, 0, w / 2, w)}${cross ? l(0, w / 2, w, w / 2) : ''}</pattern>`; }).join('');
 
 /* ---------- the layers ---------- */
 let cad = null;
 function initPlan(){
-  $('mtSvg').innerHTML = '<defs><pattern id="mtHatch" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="24" stroke="#55606e" stroke-width="2.5"/></pattern></defs><g id="gBase"></g><g id="gModel"></g><g id="gUn"></g><g id="gOver"></g>';
+  $('mtSvg').innerHTML = `<defs>${hatchDefs()}</defs><g id="gBase"></g><g id="gModel"></g><g id="gUn"></g><g id="gOver"></g>`;
   cad = TK.CadView($('mtView'), {svg:$('mtSvg'), extents, status:{set textContent(t){ say(t); }}, onHover:(w, e) => { $('mtAt').textContent = hoverText(w, e); return null; }});
   initPointer();
 }
@@ -56,7 +61,7 @@ function under(p){
   const m = MT.doc && MT.doc.mesh; let part, head;
   if(m){ const f = m.faceAt(p); if(!f) return ''; part = MT.parts.get(String(f.par)); head = `Element ${f.id}`; }
   else { const s = slabAt(p); if(!s) return ''; part = MT.parts.get(String(s.uid)); head = 'Slab ' + (s.label || s.uid); }
-  return head + ' · ' + (part ? [part.section, part.thick != null ? part.thick + ' in' : '', part.load].filter(Boolean).join(' · ') : 'no slab object');
+  return head + ' · ' + (part ? [part.section, part.thick != null ? part.thick + ' in' : '', part.name].filter(Boolean).join(' · ') : 'no slab object');
 }
 const shellRing = s => (s.vertices || s.corners || []).map(u => MT.pts[u]).filter(Boolean);
 /* the slab object there, the small one before the large one it lies on */
@@ -70,11 +75,11 @@ function plan(fit){
 /* the whole floor on the screen; behind the Import page it waits until the plan is there again */
 function fitNow(){ if(!PLAN.fit) return; requestAnimationFrame(() => { if(!PLAN.fit || !$('mtView').clientWidth) return; PLAN.fit = false; cad.fit(); }); }
 function base(){
-  const f = MT.view.floor, m = MT.doc.mesh, on = MT.layers, fill = new Map(), add = (part, d) => { const c = colourOf(part); fill.set(c, (fill.get(c) || '') + d); }; let hatch = '', h = '', bad = '', off_ = '';
-  const usual = usualLoad(MT.parts), loads = MT.show.loads;
+  const f = MT.view.floor, m = MT.doc.mesh, on = MT.layers, fill = new Map(), hatch = new Map(), put = (map, k, d) => map.set(k, (map.get(k) || '') + d);
+  const add = (part, d) => { put(fill, colourOf(part), d); const k = MT.show.loads && part ? hatchOf(part.name) : -1; if(k >= 0) put(hatch, k, d); }; let h = '', bad = '', off_ = '';
   if(m && on.mesh){
     const at = new Map(); m.nf.forEach((_, u) => at.set(u, PT(m.at(u))));
-    m.F.forEach(x => { const part = MT.parts.get(String(x.par)); let d = 'M'; x.r.forEach((u, i) => d += (i ? 'L' : '') + at.get(u)); d += 'Z'; add(part, d); if(loads && part && part.load !== usual) hatch += d; });
+    m.F.forEach(x => { const part = MT.parts.get(String(x.par)); let d = 'M'; x.r.forEach((u, i) => d += (i ? 'L' : '') + at.get(u)); d += 'Z'; add(part, d); });
     let a = '', b = ''; m.topo().e.forEach(s => { const d = `M${at.get(s.a)}L${at.get(s.b)}`; s.f.length === 1 ? b += d : a += d; });
     MT.doc.unfinished().forEach(u => { if(u.red && m.F.has(u.f)) bad += ringD(m.ring(m.F.get(u.f))); });
     h = `<path class="ln" d="${a}"/><path class="bd" d="${b}"/>` + (bad ? `<path class="fold" d="${bad}"/>` : '');
@@ -83,10 +88,10 @@ function base(){
   } else if(on.shells){
     const off = slabsLeftOut(f), gone = MT.doc.floor.out.slab; let b = '';
     f.shells.forEach(s => { const r = shellRing(s); if(r.length < 3) return; const d = ringD(r), part = MT.parts.get(String(s.uid));
-      if(gone.has(String(s.uid)) || off.has(s.section)){ if(gone.has(String(s.uid)) || !isDummy(s.section) || on.offslab) off_ += d; return; } add(part, d); b += d; if(loads && part.load !== usual) hatch += d; });
+      if(gone.has(String(s.uid)) || off.has(s.section)){ if(gone.has(String(s.uid)) || !isDummy(s.section) || on.offslab) off_ += d; return; } add(part, d); b += d; });
     h = `<path class="bd" d="${b}"/>`;
   }
-  $('gBase').innerHTML = (off_ ? `<path class="off" d="${off_}"/>` : '') + [...fill].map(([c, d]) => `<path d="${d}" fill="${c}"/>`).join('') + (hatch ? `<path fill="url(#mtHatch)" d="${hatch}"/>` : '') + h;
+  $('gBase').innerHTML = (off_ ? `<path class="off" d="${off_}"/>` : '') + [...fill].map(([c, d]) => `<path d="${d}" fill="${c}"/>`).join('') + [...hatch].map(([k, d]) => `<path fill="url(#mtHatch${k})" d="${d}"/>`).join('') + h;
 }
 function model(){
   const v = MT.view, f = v.floor, on = MT.layers, out = MT.doc.floor.out, L = []; const run = MT.run;

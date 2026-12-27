@@ -28,6 +28,7 @@ function metaOf(run){ const {nodes, elements, ...rest} = run; return rest; }
 /* a level as it came from the server: floor/view with drawn and run */
 function openDoc(v){
   const f = v.floor; MT.pts = {}; f.points.forEach(q => MT.pts[q.uid] = [+q.x, +q.y]); MT.parts = partsOf(f);
+  MT.thick = v.thick; MT.loads = v.loads; MT.parts.forEach(p => p.name = v.loads.of[p.uid]);
   MT.doc = new MeshDoc.Doc({columns:[], walls:f.plan_segments.filter(g => g.kind === 'WALL').map(g => ({uid:String(g.uid), x1:g.x1, y1:g.y1, x2:g.x2, y2:g.y2})), tol:MT.project.settings.slab_edge_tol || 0,
     mat:u => { const p = MT.parts.get(String(u)); return p ? p.key : ''; }}, v.drawn);
   DRAWN.meta = new Map(); DRAWN.sync = new Sync(f.id != null ? f.id : MT.floorId, MT.doc, v.drawn.versions); DRAWN.at = MT.doc.no; if(v.run) keepRun(MT.doc.ver, v.run); shown();

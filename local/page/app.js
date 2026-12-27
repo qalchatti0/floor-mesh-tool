@@ -2,7 +2,7 @@
 const MT = {
   project:null,                 /* project_view from the server */
   floorId:null, view:null,      /* floor_view of the level shown */
-  run:null, doc:null, parts:new Map(), pts:{}, thick:[], showUn:true, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
+  run:null, doc:null, parts:new Map(), pts:{}, thick:[], loads:{sets:[], usual:null, of:{}}, showUn:true, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
   tab:'auto', page:null, pages:[], panel:true, ortho:false, snap:true, show:{thickness:true, loads:true},
   layers:{shells:true, offslab:false, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
   open:{settings:true, cmd:true},   /* panel sections that are unfolded */
@@ -95,7 +95,7 @@ function defaultTicks(list){ return list && list.openings ? list.openings.filter
 async function showFloor(id){
   const same = MT.floorId === +id; if(!await flush()) return fillLevels();
   const v = await api('floor/view', {floor_id:+id}); if(!v) return;
-  MT.floorId = +id; MT.view = v; MT.thick = v.thick;
+  MT.floorId = +id; MT.view = v;
   if(!same){ CMD.leave(); SEL.clear(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; }
   openDoc(v); fillLevels(); render(!same);
 }

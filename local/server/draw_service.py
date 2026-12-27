@@ -17,7 +17,8 @@ def floor_view(p, floor_id):
     lv = drawn.level(p, floor_id)
     lv.settle()
     v = lv.view()
-    return {**service.floor_view(p, floor_id), "thick": service.thicknesses(p), "drawn": v, "run": service.full_run(p, v["run_id"]) if v["run_id"] is not None else None}
+    return {**service.floor_view(p, floor_id), "thick": service.thicknesses(p),
+            "loads": {**service.project_loads(p), "of": service.load_names(p.floor(floor_id))}, "drawn": v, "run": service.full_run(p, v["run_id"]) if v["run_id"] is not None else None}
 
 
 def run_show(p, run_id):

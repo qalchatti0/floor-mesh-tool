@@ -1,5 +1,5 @@
 /* panel.js - the Panel: the result line, then one section per subject. A section that is not used is one line. */
-const SECTIONS = {auto:['settings', 'slab', 'openings', 'cols', 'vers', 'opt'], draw:['cmd', 'un', 'leg']};
+const SECTIONS = {auto:['settings', 'slab', 'openings', 'cols', 'vers', 'opt', 'leg'], draw:['cmd', 'un', 'leg']};
 function section(key, title, right, body){
   const open = !!MT.open[key];
   return `<section class="sec" data-sec="${key}"><button type="button" class="sh${key === 'settings' ? ' main' : ' fold'}" data-fold="${key}"><i>${open ? '▾' : '▸'}</i><b>${title}</b><span>${right || ''}</span></button>${open ? `<div class="sb">${body()}</div>` : ''}</section>`;
@@ -154,6 +154,21 @@ function issuesBody(){
   return (f.unshaped_openings ? note(`<span class="tk-warn">${f.unshaped_openings} opening(s) of the model have no shape in the export.</span>`) : '') +
     `<h4>Not Meshed (${f.rejections.length})</h4><ul class="mt-list">${f.rejections.slice(0, 200).map(li).join('')}</ul><h4>Model Warnings (${f.validation_warnings.length})</h4><ul class="mt-list">${f.validation_warnings.slice(0, 200).map(li).join('')}</ul>`;
 }
+/* a swatch is 120 x 64 model inches on 30 x 16 px: its hatch looks as on the plan at Fit */
+const swatch = (inner, text) => `<div class="lg"><svg class="sw" viewBox="0 0 120 64" width="30" height="16">${inner}</svg><span title="${esc(text)}">${esc(text)}</span></div>`;
+const box = (fill, more = '') => `<rect x="2" y="2" width="116" height="60" fill="${fill}" stroke="#33435c" stroke-width="4" ${more}/>`;
+/* what the colours, hatches and marks of this floor mean */
+function legendBody(){
+  if(!MT.view) return note('No floor yet.');
+  const off = slabsLeftOut(MT.view.floor), parts = [...MT.parts.values()].filter(p => !(isDummy(p.section) && off.has(p.section)));
+  const thick = [...new Set(parts.map(p => p.thick))].filter(t => t != null).sort((a, b) => a - b), here = new Set(parts.map(p => p.name));
+  return thick.map(t => swatch(box(thickColour(t)), t + ' in')).join('') +
+    MT.loads.sets.filter(n => here.has(n)).map(n => swatch(box('#fff') + (hatchOf(n) < 0 ? '' : box(`url(#mtHatch${hatchOf(n)})`)), n)).join('') +
+    swatch('<circle cx="60" cy="32" r="22" fill="none" stroke="#e08a00" stroke-width="9"/>', 'Unfinished place') +
+    swatch(box('rgba(224,48,48,.35)', 'style="stroke:#e03030"'), 'Folded element') +
+    swatch('<rect x="36" y="8" width="48" height="48" fill="#fff" stroke="#9aa3ae" stroke-width="7" stroke-dasharray="14 9"/>', 'Not used') +
+    swatch(box('#fff', 'style="stroke:#7a90a8;stroke-dasharray:16 12"'), 'Left out');
+}
 /* the running command: title, options, and its Enter button, always at the same place */
 function cmdSection(){
   const c = CMD.cur, open = !!MT.open.cmd;
@@ -187,10 +202,10 @@ function panel(){
       section('openings', 'Openings', v ? `${MT.ticked.length} cut` : '', openingsBody) +
       section('cols', 'Columns And Walls', v ? `${v.floor.plan_columns.length - v.floor.plan_columns.filter(onLeftOut(v.floor, {sections:off, uids:MT.doc.floor.out.slab, tol:s.slab_edge_tol})).length} columns` : '', columnsBody) +
       section('vers', 'Meshes Of This Floor', v ? (v.runs.length ? `${v.runs.length} run(s)` : 'none') : '', meshesBody) +
-      section('opt', 'Optimize', 'tries several settings', () => note('Not built yet: it will try several settings one after another.'));
+      section('opt', 'Optimize', 'tries several settings', () => note('Not built yet: it will try several settings one after another.')) + section('leg', 'Legend', '', legendBody);
   } else {
     h += cmdSection() + section('un', 'Unfinished Places', 'none', () => note('Not built yet: unfinished places will be listed here.')) +
-      section('leg', 'Legend', '', () => note('Not built yet: what the colours and marks mean.'));
+      section('leg', 'Legend', '', legendBody);
   }
   side.innerHTML = h;
   if(MT.tab === 'draw') fillCmd();

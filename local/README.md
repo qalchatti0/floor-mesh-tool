@@ -52,6 +52,10 @@ back). Slab left out is white and dashed; a mesh on the plan shades what its own
 slab are not used, not counted and not asked about; the run report names the columns and walls that went with the slab and the
 columns beside it that the mesh did not reach.
 
+The plan is filled by slab thickness (10 in and 12 in always the same colours) and hatched by area load, named in psf
+("SDL 35 + LL 100 psf"); the load most of the project's slab area has is not hatched. Colour and hatch are the same on every floor.
+Thickness and Loads in the plan head switch them; the Legend (Panel, both tabs) lists what the floor has and the marks of the plan.
+
 A Dummy slab is not meshed and not drawn unless ticked in (Panel, Slab Types). Columns that stand only on such a slab are
 left out too, and the run lists them in its warnings.
 
