@@ -105,7 +105,12 @@ function model(){
   const x = f.bbox; lineEdits().forEach(e => L.push(e.axis === 'X' ? `<line class="edit ${e.edit_type}" x1="${e.coordinate}" y1="${-x.y_max}" x2="${e.coordinate}" y2="${-x.y_min}"/>` : `<line class="edit ${e.edit_type}" x1="${x.x_min}" y1="${-e.coordinate}" x2="${x.x_max}" y2="${-e.coordinate}"/>`));
   const h = L.join(''); if(h !== PLAN.model){ PLAN.model = h; $('gModel').innerHTML = h; }
 }
-function rings_(){ const u = MT.doc && MT.tab === 'draw' && MT.showUn ? MT.doc.unfinished() : []; $('gUn').innerHTML = u.map(x => DR.dot(x.p, 7, 'un')).join(''); }
+/* the places of the last check before export (pages.js): red rings until the next edit or Esc */
+const CK = {doc:null, no:0, lines:[], i:-1};
+const ckOn = () => !!CK.doc && CK.doc === MT.doc && CK.doc.no === CK.no;
+function ckOff(){ if(!CK.doc) return; CK.doc = null; rings_(); }
+function rings_(){ const u = MT.doc && MT.tab === 'draw' && MT.showUn ? MT.doc.unfinished() : [];
+  $('gUn').innerHTML = u.map(x => DR.dot(x.p, 7, 'un')).join('') + (ckOn() ? CK.lines.map((l, i) => l.at ? DR.dot(l.at, i === CK.i ? 13 : 9, i === CK.i ? 'ck on' : 'ck') : '').join('') : ''); }
 /* the columns of the mesh shown, or of the source chosen for the next run */
 function columnsShown(){ const v = MT.view, r = MT.run; return r && r.plan_columns ? r.plan_columns : !r && source() === 'P3D' && v.column_list ? v.column_list.columns : v.floor.plan_columns; }
 function meshName(){

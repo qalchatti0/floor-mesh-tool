@@ -3,6 +3,7 @@ Copy to like floors and Optimize. The work itself is in drawn.py, evenout.py, co
 """
 from __future__ import annotations
 
+import check_export
 import copyfloors
 import drawn
 import evenout
@@ -71,6 +72,7 @@ ROUTES = {
     "run/list": lambda p, b: {"runs": service.list_runs(p, b["floor_id"]), "map_sources": service.map_sources(p, b["floor_id"])},
     "run/start": lambda p, b: run_start(p, b["floor_id"], b.get("request") or {}),
     "run/delete": lambda p, b: delete_run(p, b["run_id"]),
+    "check": lambda p, b: {"lines": check_export.check(p, b["run_id"])},
     "drawn/push": lambda p, b: push(p, b["floor_id"], b.get("events")),
     "drawn/measure": lambda p, b: measure(p, b["floor_id"]),
     "drawn/even": lambda p, b: even(p, b["floor_id"], b),

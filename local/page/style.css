@@ -121,6 +121,8 @@ kbd{font:600 10px "Segoe UI",Arial,sans-serif;border:1px solid currentColor;bord
 #mtSvg .col.out{fill:#fff;stroke:#d9730d;stroke-width:1.5px}
 #mtSvg .wall.no{stroke:#9aa3ae;stroke-width:2px;stroke-dasharray:6 4}
 #mtSvg .col.no{fill:#fff;stroke:#9aa3ae;stroke-width:1.5px;stroke-dasharray:4 3}
+#mtSvg .ck{fill:none;stroke:#d62828;stroke-width:2.2px}
+#mtSvg .ck.on{stroke-width:4px}
 #mtSvg .un{fill:none;stroke:#e08a00;stroke-width:2.2px}
 #mtSvg .edit{stroke-width:1.5px;stroke-dasharray:8 4}
 #mtSvg .edit.ADD{stroke:#0a8f3c}#mtSvg .edit.REMOVE{stroke:#c0392b}

@@ -143,6 +143,7 @@ ROUTES = {
     "copy/check": lambda b: service.layout_check(_p(b), b["floor_id"], b.get("source_floor_id"), b.get("source_run_id")),
     "copy/run": lambda b: {"run": service.copy_from(_p(b), b["floor_id"], b["source_run_id"])},
     "export": lambda b: service.export_xlsx(_p(b), b["run_id"], b.get("path")),
+    "export/model": lambda b: service.export_model(_p(b), b["run_id"], b.get("path")),
 }
 
 

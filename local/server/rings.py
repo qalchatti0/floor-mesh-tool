@@ -102,6 +102,43 @@ def whole(mesh):
     return "" if used == set(mesh["xy"]) else "a node stands in no element"
 
 
+def of_run(run):
+    """A stored run as the page loads it (page/mesh.js Mesh.ofRun): every element counter-clockwise; a run of the engine also gets the
+    nodes that lie on an element side into that element (two on one side: one per round)."""
+    mesh = make([(n["local_uid"], n["x"], n["y"]) for n in run["nodes"]],
+                [{"id": e["local_uid"], "r": e.get("ring") or e["nodes"], "par": e.get("parent_uid"), "sec": e.get("section")} for e in run["elements"]],
+                run.get("rim") or ())
+    xy = mesh["xy"]
+    for f in mesh["faces"].values():
+        if area([xy[u] for u in f["r"]]) < 0:
+            f["r"].reverse()
+    for _ in range(0 if run.get("ringed") else 9):
+        use = {}
+        for f in mesh["faces"].values():
+            for a, b in zip(f["r"], f["r"][1:] + f["r"][:1]):
+                k = (min(a, b), max(a, b))
+                use[k] = None if k in use else (f, a, b)
+        one = [s for s in use.values() if s]
+        ends, again = dict.fromkeys(u for _, a, b in one for u in (a, b)), False
+        for f, i, j in one:
+            a, b = xy[i], xy[j]
+            length, best, first = math.hypot(b[0] - a[0], b[1] - a[1]), None, 2
+            for u in ends:
+                p = xy[u]
+                if u in (i, j) or any(p[k] < min(a[k], b[k]) - 1 or p[k] > max(a[k], b[k]) + 1 for k in (0, 1)):
+                    continue
+                d, t = seg_d(p, a, b)
+                if d <= FLAT and t * length > FLAT and (1 - t) * length > FLAT and t < first:
+                    best, first = u, t
+            if best is not None and best not in f["r"]:
+                at = next((n for n, u in enumerate(f["r"]) if u == i and f["r"][(n + 1) % len(f["r"])] == j), -1)
+                f["r"].insert(at + 1, best)
+                again = True
+        if not again:
+            break
+    return mesh
+
+
 # ---- what is finished -----------------------------------------------------------------------------------------------
 def _walls(floor):
     return [((g["x1"], g["y1"]), (g["x2"], g["y2"])) for g in floor.get("plan_segments", []) if g["kind"] == "WALL"]

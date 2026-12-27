@@ -28,6 +28,7 @@ function pressEnter(){
 }
 function pressEsc(){
   if(MT.page) return closePage();
+  ckOff();
   const c = CMD.cur;
   if(c){ if(c.back && c.back()) return CMD.redraw(); return CMD.leave(); }
   if(MT.lineTool){ MT.lineTool = null; return panel(); }

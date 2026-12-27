@@ -3,6 +3,7 @@ without accounts or a database. No HTTP here."""
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -16,6 +17,7 @@ import build_floors as bf
 import column_list as cl
 import engine_bridge as eng
 import etabs_text as et
+import etabs_model
 import export_etabs
 import opening_list as ol
 from app.slab import REACH                  # engine_bridge above put mesh-service on the path
@@ -767,26 +769,41 @@ def copy_from(p: Project, floor_id, source_run_id) -> dict:
 
 
 def export_xlsx(p: Project, run_id, path: str | None = None) -> dict:
+    import check_export
+    lines = check_export.check(p, run_id)        # first: it puts what was drawn last into the run file
     fid = p.floor_of_run(run_id)
     run = p.run(run_id, fid)
-    if run["status"] != "SUCCEEDED":
-        raise Refused("only a succeeded run can be exported")
     floor = floor_of_run(p, fid, run)
+    path = _target(p, floor, path, f"run{run_id}", ".xlsx", "Excel")
+    return _write(path, export_etabs.build_workbook(floor, run, lines), "Excel")
+
+
+def export_model(p: Project, run_id, path: str | None = None) -> dict:
+    """The csi-model/1 file for the CSI bridge."""
+    import check_export
+    floor, run = check_export.checked(p, run_id)
+    path = _target(p, floor, path, f"run{run_id}", ".json", "model")
+    return _write(path, json.dumps(etabs_model.build_etabs_model(floor, run), indent=1, allow_nan=False).encode("utf-8"), "a program")
+
+
+def _target(p: Project, floor: dict, path, tail: str, ext: str, what: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9]+", "_", floor["story_label"])
     folder = settings(p)["export_dir"]
     if not folder:                       # beside the saved project file; the recovery folder is no place for a deliverable
         q = recovery_info(p.folder)
         if q and not q["file"] and not path:
-            raise Refused("save the project first, or type the Excel file path")
+            raise Refused(f"save the project first, or type the {what} file path")
         folder = os.path.join(os.path.dirname(q["file"]) if q and q["file"] else p.folder, "exports")
-    path = path or os.path.join(folder, f"mesh_{safe}_run{run_id}.xlsx")
-    if not path.lower().endswith(".xlsx"):
-        path += ".xlsx"
-    data = export_etabs.build_workbook(floor, run)
+    name = f"mesh_{safe}_{tail}{ext}" if ext == ".xlsx" else f"{safe}_{tail}{ext}"
+    path = path or os.path.join(folder, name)
+    return path if path.lower().endswith(ext) else path + ext
+
+
+def _write(path: str, data: bytes, what: str) -> dict:
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     try:
         with open(path, "wb") as f:
             f.write(data)
     except PermissionError:
-        raise Refused(f"cannot write {path}: is it open in Excel?", 409) from None
+        raise Refused(f"cannot write {path}: is it open in {what}?", 409) from None
     return {"path": os.path.abspath(path), "bytes": len(data)}

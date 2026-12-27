@@ -66,18 +66,43 @@ function exportDir(){
   const s = MT.project.settings; if(s.export_dir) return s.export_dir;
   const d = fileDir(); return d ? d + (d.includes('\\') ? '\\exports' : '/exports') : '';
 }
+/* Check Before Export: it lists and marks, it never disables a button */
+function ckList(box){
+  const L = CK.lines;
+  box.innerHTML = L.length ? `<p><b>${words(L.length, 'line')}</b>. A click goes to the place.</p><ul class="mt-list pick">${L.map((l, i) => `<li data-ck="${i}">${i + 1}. ${esc(l.text)}</li>`).join('')}</ul>` : '<p>Nothing found</p>';
+  box.onclick = e => { const t = e.target.closest('li[data-ck]'); if(t) ckGo(+t.dataset.ck); };
+}
+function ckGo(i){
+  const l = CK.lines[i]; if(!ckOn()) return say('The mesh changed: open Export again', true); if(!l.at) return say(l.text);
+  CK.i = i; setTab('draw'); goTo(l.at); rings_(); say(l.text);
+}
+async function checkNow(box){
+  box.textContent = 'Checking…'; const d = MT.doc, no = d.no, r = await api('check', {run_id:MT.run.id});
+  if(!r){ box.textContent = 'Not checked.'; return; } if(MT.doc !== d || d.no !== no) return;
+  Object.assign(CK, {doc:d, no, lines:r.lines, i:-1}); ckList(box); rings_();
+}
+function exportCard(title, id, note_, dir, name, types, route){
+  const c = card(title); c.appendChild(E2('p', {text:note_}));
+  const pb = TK.pathBox({kind:'file', id:id + 'Path', value:dir ? dir + (dir.includes('\\') ? '\\' : '/') + name : '', placeholder:'full path of the ' + types[0][1].slice(1) + ' file', types});
+  c.appendChild(TK.field('File', pb));
+  const go = E2('button', {type:'button', cls:'tk-b on', id:id + 'Go', text:'Export'}), out = E2('div', {cls:'tk-mini', id:id + 'Out'}), run = MT.run.id;
+  go.onclick = async () => { const path = pb.input.value.trim(); if(!path) return say('Type or browse the file path first', true);
+    go.disabled = true; const r = await api(route, {run_id:run, path}); go.disabled = false; if(r){ out.textContent = 'Written: ' + r.path; say('Exported ' + r.path); } };
+  const row = E2('div', {cls:'tk-row'}); row.append(go); c.appendChild(row); c.appendChild(out); return c;
+}
 function exportPage(el){
   el.appendChild(E2('h2', {text:'Export'}));
-  const c0 = card('Check Before Export'); c0.appendChild(E2('div', {id:'mtChecks'})); el.appendChild(c0);
-  const c = card('Excel Tables For ETABS');
-  if(!MT.project || !MT.run || MT.run.status !== 'SUCCEEDED'){ c.appendChild(E2('p', {text:'Show a succeeded run first (Meshes Of This Floor).'})); el.appendChild(c); return; }
-  const run = MT.run, f = MT.view.floor, dir = exportDir(), sep = dir.includes('\\') ? '\\' : '/';
-  const name = `mesh_${f.story_label.replace(/[^A-Za-z0-9]+/g, '_')}_run${run.id}.xlsx`;
-  c.appendChild(E2('p', {text:`Level ${f.story_label}, run #${run.id}, ${MT.doc.mesh ? MT.doc.mesh.F.size : 0} elements. Import into the Gravity model this level came from.`}));
-  const pb = TK.pathBox({kind:'file', id:'mtExpPath', value:dir ? dir + sep + name : '', placeholder:'full path of the .xlsx file', types:[['Excel workbook', '*.xlsx']]});
-  c.appendChild(TK.field('File', pb));
-  const go = E2('button', {type:'button', cls:'tk-b on', id:'mtExpGo', text:'Export'}), out = E2('div', {cls:'tk-mini', id:'mtExpOut'});
-  go.onclick = async () => { const path = pb.input.value.trim(); if(!path) return say('Type or browse the Excel file path first', true);
-    go.disabled = true; const r = await api('export', {run_id:run.id, path}); go.disabled = false; if(r){ out.textContent = 'Written: ' + r.path; say('Exported ' + r.path); } };
-  const row = E2('div', {cls:'tk-row'}); row.append(go); c.appendChild(row); c.appendChild(out); el.appendChild(c);
+  if(DRAWN.sync && DRAWN.sync.q.length){                 /* the last edits first: they may make another run */
+    el.appendChild(E2('p', {text:'Saving the last edits…'}));
+    return void flush().then(ok => { if(ok && MT.page === 'export'){ shown(); openPage('export'); } });
+  }
+  if(MT.doc && DRAWN.sync) shown();                     /* the run id of a drawn mesh is known only after its save */
+  const c0 = card('Check Before Export'), box = E2('div', {id:'mtChecks'}); c0.appendChild(box); el.appendChild(c0);
+  if(!MT.project || !MT.run || MT.run.status !== 'SUCCEEDED'){ const c = card('Excel Tables For ETABS'); c.appendChild(E2('p', {text:'Show a succeeded run first (Meshes Of This Floor).'})); el.appendChild(c); return; }
+  const run = MT.run, f = MT.view.floor, dir = exportDir(), level = f.story_label.replace(/[^A-Za-z0-9]+/g, '_');
+  el.appendChild(exportCard('Excel Tables For ETABS', 'mtExp', `Level ${f.story_label}, run #${run.id}, ${MT.doc.mesh ? MT.doc.mesh.F.size : 0} elements. Import into the Gravity model this level came from.`,
+    dir, `mesh_${level}_run${run.id}.xlsx`, [['Excel workbook', '*.xlsx']], 'export'));
+  el.appendChild(exportCard('ETABS Model File (csi-model/1)', 'mtMod', 'For the CSI bridge, which writes the mesh into a copy of the model. Not tried in ETABS yet.',
+    dir, `${level}_run${run.id}.json`, [['Model file', '*.json']], 'export/model'));
+  checkNow(box);
 }
