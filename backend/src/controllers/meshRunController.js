@@ -2,6 +2,7 @@ import { assertFloorOwner, getFloorJson, getFloorProjectId } from '../models/flo
 import * as Runs from '../models/meshRunModel.js'
 import * as Lists from '../models/columnListModel.js'
 import { compareColumns, entryForFloor, withColumns } from '../services/columnList.js'
+import { matchColumns, matchShells } from '../services/leftOut.js'
 import * as OpeningLists from '../models/openingListModel.js'
 import { entryForFloor as openingsForFloor, matchOpenings, withOpenings } from '../services/openingList.js'
 import { makeMeshJobs } from '../services/meshJobs.js'
@@ -9,6 +10,10 @@ import { withTransaction } from '../db.js'
 import { buildWorkbook } from '../export/etabsTables.js'
 import { complete, buildExplainPrompt } from '../ai/provider.js'
 import ExpressError from '../utils/ExpressError.js'
+
+// settings the engine's answer may not repeat; the run stores them all the same
+const KEPT = ['edge_tol', 'exclude_slab_uids']
+const kept = (params) => Object.fromEntries(KEPT.filter((k) => params?.[k] !== undefined).map((k) => [k, params[k]]))
 
 const NUM_KEYS = ['target_size', 'snap_tol', 'wall_snap_tol', 'min_keep_fraction']
 
@@ -34,6 +39,12 @@ function cleanParams(body) {
     if (!Number.isFinite(g) || g < 0 || g > 60) throw new ExpressError('opening_snap must be a number from 0 to 60 (inches)', 400)
     p.opening_snap = g
   }
+  // how far the mesh edge may stop short of the slab edge or go past it, in inches
+  if (body?.params?.edge_tol !== undefined && body.params.edge_tol !== '') {
+    const g = Number(body.params.edge_tol)
+    if (!Number.isFinite(g) || g < 0 || g > 120) throw new ExpressError('Slab edge tolerance must be between 0 and 120 in.', 400)
+    p.edge_tol = g
+  }
   // step 8: user settings. mesh_core_slab is a yes / no; the two sizes are in inches with the ranges the engine API enforces too
   if (body?.params?.mesh_core_slab !== undefined) {
     if (typeof body.params.mesh_core_slab !== 'boolean') throw new ExpressError('mesh_core_slab must be true or false', 400)
@@ -46,7 +57,7 @@ function cleanParams(body) {
       p[k] = v
     }
   }
-  for (const k of ['exclude_sections', 'exclude_column_sections', 'exclude_column_uids']) {
+  for (const k of ['exclude_sections', 'exclude_column_sections', 'exclude_column_uids', 'exclude_slab_uids']) {
     if (Array.isArray(body?.params?.[k])) p[k] = body.params[k].map(String)
   }
   const edits = body?.params?.line_edits || []
@@ -173,7 +184,7 @@ export function makeMeshRunController(db, meshClient) {
       job.storing = true
     }
     // the run records its columns, openings and time inside its params (no schema change)
-    result.params = recordOpenings({ ...(result.params || p.params), columns: p.columns, run_seconds: Math.round((Date.now() - t0) / 100) / 10 }, p.openings, result)
+    result.params = recordOpenings({ ...kept(p.params), ...(result.params || p.params), columns: p.columns, run_seconds: Math.round((Date.now() - t0) / 100) / 10 }, p.openings, result)
     return withTransaction(db, (client) =>
       Runs.insertRun(client, p.floorId, { params: p.params, auto_tune: p.autoTune, parent_run_id: p.parentId }, result))
   }
@@ -213,7 +224,13 @@ export function makeMeshRunController(db, meshClient) {
       const { openings, record, solid } = await matchingOpenings(db, ownB, floorA.openings)
       const floorB = withOpenings(withCols, openings)
       if (source.status !== 'SUCCEEDED') throw new ExpressError('only a succeeded run can be copied', 400)
-      const result = await meshClient.map(floorA, { nodes: source.nodes, elements: source.elements }, floorB, source.params || {})
+      // uids are unique in the model, so both levels' left-out items go to the engine in one list
+      const slabs = matchShells(floorA, source.params?.exclude_slab_uids, ownB)
+      const cols = matchColumns(floorA.plan_columns, source.params?.exclude_column_uids, floorB.plan_columns)
+      const sent = { ...source.params }
+      if (slabs.uids.length) sent.exclude_slab_uids = [...new Set([...source.params.exclude_slab_uids, ...slabs.uids])]
+      if (cols.length) sent.exclude_column_uids = [...new Set([...source.params.exclude_column_uids, ...cols])]
+      const result = await meshClient.map(floorA, { nodes: source.nodes, elements: source.elements }, floorB, sent)
       if (result.status === 'FAILED') throw new ExpressError(result.rejection_reason, 502)
       if (result.status !== 'SUCCEEDED') {      // layout differs, or the copy would break a rule: nothing is stored
         return res.status(409).json({ error: result.rejection_reason, mapping: result.mapping || null })
@@ -221,8 +238,13 @@ export function makeMeshRunController(db, meshClient) {
       if (solid.length) {
         result.validation_warnings = [...(result.validation_warnings || []), { kind: 'OPENING', uid: solid.join(', '), reason: 'opening(s) of this level that the copied run does not cut out: the slab is solid there' }]
       }
+      if (slabs.missing.length) {
+        result.validation_warnings = [...(result.validation_warnings || []), { kind: 'SHELL', uid: slabs.missing.join(', '), reason: 'slab part(s) left out on the copied level with no matching part here: nothing was left out for them' }]
+      }
+      // this level's own uids are stored, so the plan shades the right parts
+      const own = { ...kept(source.params), ...(source.params?.exclude_slab_uids && { exclude_slab_uids: slabs.uids }) }
       // the new run records where it came from inside its params (no schema change)
-      result.params = { ...recordOpenings(result.params || {}, record, result), columns, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
+      result.params = { ...recordOpenings({ ...result.params, ...own, ...(source.params?.exclude_column_uids && { exclude_column_uids: cols }) }, record, result), columns, mapping: { source_run_id: src.runId, source_floor_id: src.floorId, ...result.mapping } }
       const runId = await withTransaction(db, (client) => Runs.insertRun(client, floorId, { params: result.params, auto_tune: false, parent_run_id: null }, result))
       res.status(201).json({ run: await fullRun(runId) })
     },

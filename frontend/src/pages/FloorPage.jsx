@@ -27,7 +27,10 @@ import ColumnPanel from '../components/ColumnPanel.jsx'
 import OpeningPanel from '../components/OpeningPanel.jsx'
 import { defaultTicks, offered, toggleTick } from '../lib/openings.js'
 import RunProgress from '../components/RunProgress.jsx'
-import { shownColumns } from '../lib/columns.js'
+import ColumnAdvice from '../components/ColumnAdvice.jsx'
+import SlabTypesPanel from '../components/SlabTypesPanel.jsx'
+import { columnExclusions, shownColumns, suspectColumns } from '../lib/columns.js'
+import { defaultOffSections, leftOutUids, nothingToMesh, slabExclusions, toggle } from '../lib/slabTypes.js'
 import LineEditPanel from '../components/LineEditPanel.jsx'
 import RunHistory from '../components/RunHistory.jsx'
 import RunReport from '../components/RunReport.jsx'
@@ -44,6 +47,9 @@ export default function FloorPage() {
   const [columnSource, setColumnSource] = useState('GRAVITY')
   const [openingList, setOpeningList] = useState(null)    // the openings of this level, when an ETABS text model is loaded
   const [ticked, setTicked] = useState([])                // the openings the next run cuts out (not taken from the shown run)
+  const [slabOff, setSlabOff] = useState({ sections: [], uids: [] })   // slabs the next run does not mesh
+  const [pickingSlab, setPickingSlab] = useState(false)
+  const [keptColumns, setKeptColumns] = useState([])      // dummy column sections he unticked
   const [job, setJob] = useState(null)                    // the run that is working now (it can be on another level)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
@@ -67,10 +73,12 @@ export default function FloorPage() {
   useEffect(() => {
     let cancelled = false
     setFloor(null); setOpeningList(null); setTicked([]); setRun(null); setSelectedId(null); setError(null); setNote(null); setJob(null); setCancelling(false); setPending([]); setCompare(null); setCompareIds([])
+    setPickingSlab(false); setKeptColumns([])
     Promise.all([api.floor(floorId), api.runs(floorId), api.activeJob()])
       .then(([f, r, j]) => {
         if (cancelled) return
         setFloor(f.floor)
+        setSlabOff({ sections: defaultOffSections(f.floor), uids: [] })
         setColumnList(f.column_list)
         setOpeningList(f.opening_list)
         setTicked(defaultTicks(f.opening_list))
@@ -127,8 +135,14 @@ export default function FloorPage() {
     return () => { stopped = true; clearTimeout(timer) }
   }, [jobId, floorId, loadRuns])
 
-  const shown = useMemo(() => floor && shownColumns({ floor, list: columnList, source: columnSource, excludeDrift: params.exclude_drift, run }),
-    [floor, columnList, columnSource, params.exclude_drift, run])
+  const shown = useMemo(() => floor && shownColumns({ floor, list: columnList, source: columnSource, excludeDrift: params.exclude_drift, kept: keptColumns, run }),
+    [floor, columnList, columnSource, params.exclude_drift, keptColumns, run])
+
+  // the columns of the chosen source, and which slabs the next run leaves out
+  const sourceColumns = useMemo(() => (columnSource === 'P3D' && columnList?.has_story ? columnList.columns : floor?.plan_columns) || [],
+    [floor, columnList, columnSource])
+  const suspects = useMemo(() => suspectColumns(sourceColumns), [sourceColumns])
+  const offShells = useMemo(() => (floor ? leftOutUids(floor, slabOff.sections, slabOff.uids) : new Set()), [floor, slabOff])
 
   const inherited = useMemo(() => (run && run.line_edits) || [], [run])
   const allEdits = useMemo(() => [...inherited, ...pending], [inherited, pending])
@@ -143,7 +157,8 @@ export default function FloorPage() {
         openings: ticked,
         opening_list_id: openingList?.id ?? null,
         parent_run_id: allEdits.length && run ? run.id : null,
-        params: runParams(params, allEdits),
+        params: runParams(params, allEdits, { ...slabExclusions(floor, slabOff.sections, slabOff.uids),
+          columns: columnExclusions(sourceColumns, { excludeDrift: params.exclude_drift, kept: keptColumns }) }),
       }
       const d = await api.startJob(floorId, body)
       setJob(d.job)        // also when another level was opened meanwhile: the page shows a run of any level
@@ -213,6 +228,12 @@ export default function FloorPage() {
     mesh: run && run.elements ? run.elements.length : 0,
   }
   const showMesh = layers.mesh && run && run.status === 'SUCCEEDED'
+  const noSlab = nothingToMesh(floor, slabOff.sections, slabOff.uids)
+  const advice = suspects.length > 0 && (
+    <ColumnAdvice groups={suspects} excludeDrift={params.exclude_drift} onExcludeDrift={(v) => setParams({ ...params, exclude_drift: v })}
+                  kept={keptColumns} onKept={setKeptColumns} disabled={busy} />
+  )
+  const suspectCount = suspects.reduce((n, g) => n + g.count, 0)
 
   return (
     <div className="page">
@@ -220,12 +241,28 @@ export default function FloorPage() {
         <span className="muted"> · {floor.source_filename}</span></p>
       <div className="layout wide">
         <aside>
-          <ColumnPanel floor={floor} list={columnList} source={columnSource} onSource={setColumnSource} shown={shown} disabled={busy} />
+          <ColumnPanel floor={floor} list={columnList} source={columnSource} onSource={setColumnSource} shown={shown} disabled={busy}>
+            {runs.length > 0 && advice && (
+              <details>
+                <summary className="small">DriftRecorder / dummy columns: tick = leave out ({suspectCount})</summary>
+                {advice}
+              </details>
+            )}
+          </ColumnPanel>
+          <SlabTypesPanel floor={floor} value={slabOff} onChange={setSlabOff} run={run} disabled={busy}
+                          picking={pickingSlab} onPicking={(on) => { setPickingSlab(on); if (on) setEditAxis(null) }} />
           <OpeningPanel floor={floor} list={openingList} ticked={ticked} onTicked={setTicked} run={run} disabled={busy} />
           <div className="panel runbox">
-            <button className="primary" onClick={startRun} disabled={busy}>
+            {runs.length === 0 && advice && (
+              <>
+                <p className="small">{suspectCount} column(s) look like DriftRecorder or dummy columns. Remove them before you mesh: the ticked ones are left out.</p>
+                {advice}
+              </>
+            )}
+            <button className="primary" onClick={startRun} disabled={busy || noSlab}>
               {allEdits.length ? `Re-run with ${allEdits.length} line edit(s)` : 'Run mesh'}
             </button>
+            {noSlab && <p className="error-inline">Every slab is left out: tick at least one to mesh.</p>}
             {job && <RunProgress job={job} onCancel={cancelRun} cancelling={cancelling} />}
             {note && !job && <p className="muted small">{note}</p>}
             {error && <p className="error-inline">{error}</p>}
@@ -234,7 +271,7 @@ export default function FloorPage() {
             </button>
           </div>
           <MeshParamsForm value={params} onChange={setParams} autoTune={autoTune} onAutoTune={setAutoTune} disabled={busy} />
-          <LineEditPanel editAxis={editAxis} setEditAxis={setEditAxis} editType={editType} setEditType={setEditType}
+          <LineEditPanel editAxis={editAxis} setEditAxis={(a) => { setEditAxis(a); if (a) setPickingSlab(false) }} editType={editType} setEditType={setEditType}
                          pending={pending} onRemovePending={(k) => setPending((p) => p.filter((_, i) => i !== k))}
                          inherited={inherited} />
           <CopyMeshPanel floorId={floorId} onCopied={meshCopied} disabled={busy} />
@@ -265,6 +302,10 @@ export default function FloorPage() {
                 openings={offered(openingList)}
                 ticked={ticked}
                 onToggleOpening={busy ? null : (uid) => setTicked((t) => toggleTick(t, uid))}
+                offShells={offShells}
+                onPickShell={pickingSlab && !busy ? (shell) => {
+                  if (!slabOff.sections.includes(shell.section || 'no section')) setSlabOff((v) => ({ ...v, uids: toggle(v.uids, String(shell.uid)) }))
+                } : null}
               />
             )}
           </main>

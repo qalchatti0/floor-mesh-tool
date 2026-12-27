@@ -22,7 +22,7 @@ import itertools
 import math
 
 from .lineturn import BEND, BEND_COST, _edges, BEST_OF, _key, on_lines, on_walls, pays, worth
-from .outline import _shape, _shape_ok
+from .outline import _shape, _shape_ok, known
 from .shape_metrics import SKEW_BAD, STRIP_WIDE
 from .tune import ask
 
@@ -204,41 +204,16 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0, rings=RINGS):
             lines[u] = sorted({_key(a, c) for a in net.nb[u] for c in [net.ahead(a, u)] if c is not None})
         elif len(net.nb[u]) == 3:
             lines[u] = None
+    near = tuple(tuple(q) for q in quads if any(u in zone for u in q))
+    here = tuple((u, pts[u]) for u in sorted({u for q in near for u in q}))
+    return {**pts, **known((tuple((u, t.key) for u, t in sorted(track.items())), near, here, tuple(free), limit, wide), lambda: _settled(pts, inc, net, free, track, lines, limit, wide))}
+
+
+def _settled(pts, inc, net, free, track, lines, limit, wide):
+    """{free node: where it goes} of _settle."""
     P = dict(pts)
     dist, atan2, low = math.dist, math.atan2, limit - 3.0
     (jump, slope), strip = BAD_COSTS, 2.0 * STRIP_WIDE
-
-    def bay(q):
-        a, b, c, d = P[q[0]], P[q[1]], P[q[2]], P[q[3]]
-        s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
-        most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
-        t = 0.0
-        if most > low:
-            for s in (s0, s1, s2, s3):
-                if s > low:
-                    t += 20.0 + (s - limit) / 5.0
-        (ax, ay), (bx, by), (cx, cy), (dx, dy) = a, b, c, d
-        ux, uy, vx, vy, wx, wy, zx, zy = bx - ax, by - ay, cx - bx, cy - by, dx - cx, dy - cy, ax - dx, ay - dy          # the four sides, one after the other
-        for e in (atan2(uy * zx - ux * zy, -(ux * zx + uy * zy)), atan2(vy * ux - vx * uy, -(ux * vx + uy * vy)),
-                  atan2(wy * vx - wx * vy, -(vx * wx + vy * wy)), atan2(zy * wx - zx * wy, -(wx * zx + wy * zy))):
-            e = abs(e * DEG - 90.0)
-            t += e * e / 900.0
-            if e > BAD:
-                t += jump + (e - BAD) * slope
-            if e > 58.0:
-                t += 50.0 + e
-        p, r = s0 + s2, s1 + s3
-        if p > r:
-            p, r = r, p
-        if wide > 0.0 and wide - p / 2.0 > 0.01:
-            t += 5.0 + wide - p / 2.0
-        if p < strip:
-            t += STRIP * (1.0 - p / strip)
-        if r > 8.0 * p:
-            t += r / max(1e-6, p) - 8.0
-        if most > 10.0 * least:
-            t += 2.0 * (most / max(1e-6, least) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
-        return t
 
     def turn(a, u, b):
         (ax, ay), (x, y), (bx, by) = P[a], P[u], P[b]
@@ -255,14 +230,50 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0, rings=RINGS):
     # everything the cost at u depends on: when none of it moved since u found no better place with this step, it finds none again
     needs = {u: sorted({v for q in inc[u] for v in q} | {w for t in straight[u] for w in t} | {w for v in ends[u] for w in net.nb[v] | {v}}) for u in free}
 
-    def cost(u, top):             # as soon as it is over the best so far the rest does not matter: no part is below zero
+    around4 = {u: [tuple(q) for q in inc[u]] for u in free}
+
+    def cost(u, top):             # as soon as it is over the best so far the rest does not matter: no part is below zero (bay and turn are written out here: most of the time of a run goes here)
         t = 0.0
-        for q in inc[u]:
-            t += bay(q)
+        for i, j, k, m in around4[u]:
+            (ax, ay), (bx, by), (cx, cy), (dx, dy) = a, b, c, d = P[i], P[j], P[k], P[m]
+            s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
+            most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
+            z = 0.0
+            if most > low:
+                for s in (s0, s1, s2, s3):
+                    if s > low:
+                        z += 20.0 + (s - limit) / 5.0
+                if t + z >= top:
+                    return t + z
+            ux, uy, vx, vy, wx, wy, zx, zy = bx - ax, by - ay, cx - bx, cy - by, dx - cx, dy - cy, ax - dx, ay - dy          # the four sides, one after the other
+            for ox, oy, nx, ny in ((zx, zy, ux, uy), (ux, uy, vx, vy), (vx, vy, wx, wy), (wx, wy, zx, zy)):
+                e = abs(atan2(ny * ox - nx * oy, -(nx * ox + ny * oy)) * DEG - 90.0)
+                z += e * e / 900.0
+                if e > BAD:
+                    z += jump + (e - BAD) * slope
+                    if e > 58.0:
+                        z += 50.0 + e
+                    if t + z >= top:
+                        return t + z
+            p, r = s0 + s2, s1 + s3
+            if p > r:
+                p, r = r, p
+            if wide > 0.0 and wide - p / 2.0 > 0.01:
+                z += 5.0 + wide - p / 2.0
+            if p < strip:
+                z += STRIP * (1.0 - p / strip)
+            if r > 8.0 * p:
+                z += r / max(1e-6, p) - 8.0
+            if most > 10.0 * least:
+                z += 2.0 * (most / max(1e-6, least) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
+            t += z
             if t >= top:
                 return t
-        for a, v, b in straight[u]:
-            g = turn(a, v, b)
+        for i, v, k in straight[u]:
+            (ax, ay), (x, y), (bx, by) = P[i], P[v], P[k]
+            g = abs((atan2(by - y, bx - x) - atan2(y - ay, x - ax)) * DEG)
+            if g > 180.0:
+                g = 360.0 - g
             t += g * g / 400.0 + (15.0 + g / 3.0 if g > 43.0 else 4.0 if g > BEND else 0.0)
             if t >= top:
                 return t
@@ -292,7 +303,7 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0, rings=RINGS):
                     moved = True
             if not moved:
                 break
-    return P
+    return {u: P[u] for u in free}
 
 
 def _ccw(q, xy):

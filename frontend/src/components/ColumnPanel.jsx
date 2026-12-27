@@ -4,7 +4,7 @@ import { countBySection } from '../lib/columns.js'
 
 const NAME = { P3D: 'P3D model', GRAVITY: 'Gravity model' }
 
-export default function ColumnPanel({ floor, list, source, onSource, shown, disabled }) {
+export default function ColumnPanel({ floor, list, source, onSource, shown, disabled, children }) {
   const real = shown.leftOut.filter((c) => !c.recorder)
   const recorders = shown.leftOut.length - real.length
   const has = !!list?.has_story
@@ -31,6 +31,7 @@ export default function ColumnPanel({ floor, list, source, onSource, shown, disa
       {shown.source === 'P3D' && cmp && !shown.runId && (cmp.moved.length > 0 || cmp.added.length > 0) && (
         <p className="muted small">{cmp.moved.length} stand up to {Math.max(0, ...cmp.moved.map((m) => m.distance_in))} in from their Gravity place, {cmp.added.length} are only in the P3D model.</p>
       )}
+      {children}
       {shown.leftOut.length > 0 && (
         <details>
           <summary className="small">Left out, by section</summary>

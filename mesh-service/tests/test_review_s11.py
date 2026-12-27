@@ -158,7 +158,8 @@ def test_an_opening_that_stays_solid_leaves_no_lines():
     solid, alone = mesh_floor(g, p), mesh_floor({**g, "openings": [tri]}, p)
     assert alone["openings"]["not_cut"] == ["T"] and same_mesh(alone) == same_mesh(solid)
     both = mesh_floor({**g, "openings": [tri, hole(700, 380, 820, 500)]}, p)
-    assert both["openings"]["not_cut"] == ["T"] and both["openings"]["cut"] == ["A1"] and both["metrics"]["elements_over_openings"] <= 1
+    assert both["openings"]["not_cut"] == ["T"] and both["openings"]["cut"] == ["A1"]
+    assert same_mesh(both) == same_mesh(mesh_floor({**g, "openings": [hole(700, 380, 820, 500)]}, p))          # the same as without it (a line of A1 may run through it: no line ends inside the slab)
 
 
 def test_no_bend_over_45_deg_beside_a_large_opening():

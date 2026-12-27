@@ -257,7 +257,7 @@ def test_both_ways_start_from_the_same_mesh_also_after_an_opening_is_cut(monkeyp
     got = mesh_floor(floor, p)
     assert got["nodes"] == want["nodes"] and got["elements"] == want["elements"] and got.get("post") == want.get("post")
     assert any(type(w) is list for w in given) and None in given
-    assert len(seen) == (6 if hs else 1) and all("split_bays" in m and "skewed_elements" in m for ms in seen for m in ms)          # the solid mesh, its four cuts and the one with Params.spokes
+    assert len(seen) == (5 if hs else 1) and all("split_bays" in m and "skewed_elements" in m for ms in seen for m in ms)          # the solid mesh, its three cuts and the one with Params.spokes
 
 
 def test_a_mesh_with_no_lane_passed_over_is_finished_once(monkeypatch):
@@ -350,7 +350,7 @@ def test_the_mesh_is_picked_after_the_openings_are_cut(monkeypatch):
     base = Params(target_size=300, snap_tol=100, wall_snap_tol=20)
     metrics = mesh_floor(floor_grid(), base)["metrics"]
     solids = [{"id": k, **({} if k == 2 else {"plain": ({}, [])})} for k in range(4)]          # solid 2 has no grid, solid 3 is one too many
-    count = {(0, False, False, False): 90, (0, True, True, False): 80, (1, True, False, False): 50, (2, False, True, False): 70, (2, False, False, True): 60}
+    count = {(0, False, False, False): 90, (0, True, False, False): 80, (1, True, False, False): 50, (2, False, True, False): 70, (2, False, False, True): 60}
     jobs = []
 
     def fake(todo, *a, **k):
@@ -364,7 +364,7 @@ def test_the_mesh_is_picked_after_the_openings_are_cut(monkeypatch):
     monkeypatch.setattr(tune, "_do_many", fake)
     floor = with_holes(hole(690, 690, 810, 810))
     got = cut_openings(floor, base, solids)
-    ways = [(k, g, fl, False) for k in range(CUT_BEST) for g in ((False,) if k == 2 else (False, True)) for fl in (False, True)]
+    ways = [(k, g, fl, False) for k in range(CUT_BEST) for g in ((False,) if k == 2 else (False, True)) for fl in ((False,) if g else (False, True))]          # into the grid in one order only (12-26)
     n = len(ways)
     ways += [(k, False, False, True) for k in range(CUT_BEST)]          # 12-24: every mesh once more with Params.spokes
     assert [(j[3]["id"], j[4], j[5], j[2].spokes) for j in jobs] == ways

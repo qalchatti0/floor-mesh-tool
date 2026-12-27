@@ -77,7 +77,12 @@ def test_every_column_has_a_node_at_its_exact_input_xy(p02):
 
 
 def test_all_elements_are_quads_and_the_mesh_is_conforming(p02):
-    _, _, r = p02
+    """No node lies on the side of an element, except where a mesh line stops at a wall (owner rule 2026-12-24: "yes, at walls only"): then the node stands
+    on a wall and the side runs along that wall. Checked here from the walls of the floor, without the engine's own conform()."""
+    from shapely.geometry import LineString, Point
+    floor, _, r = p02
+    walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in floor["plan_segments"] if g["kind"] == "WALL"]
+    stops = 0
     m = r["metrics"]
     assert all(len(e["nodes"]) == 4 and len(set(e["nodes"])) == 4 for e in r["elements"])
     assert m["bad_elements"] == 0
@@ -98,7 +103,12 @@ def test_all_elements_are_quads_and_the_mesh_is_conforming(p02):
                 continue
             t = ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L2
             d = abs((x - x1) * (y2 - y1) - (y - y1) * (x2 - x1)) / L2 ** 0.5
-            assert not (0.001 < t < 0.999 and d < 0.05), f"node {nid} hangs on edge {sorted(ed)}"
+            if 0.001 < t < 0.999 and d < 0.05:
+                side = LineString([(x1, y1), (x2, y2)])
+                run = max((side.intersection(w.buffer(1.0)).length for w in walls if w.distance(Point(x, y)) <= 1.0), default=0.0)
+                assert run >= 12.0 - 2.0, f"node {nid} hangs on edge {sorted(ed)} and no wall runs there"
+                stops += 1
+    assert stops == m["wall_stops"] and m["hanging_nodes"] == 0
 
 
 def test_grid_lines_are_reported(p02):
@@ -245,7 +255,15 @@ def _elements_in(r, poly):
     return sum(1 for e in r["elements"] if poly.contains(Polygon([xy[u] for u in e["nodes"]]).representative_point()))
 
 
+def _covered(r, poly):
+    """How much of poly the elements cover (sq in), each spot counted once."""
+    xy = {n["local_uid"]: (n["x"], n["y"]) for n in r["nodes"]}
+    return unary_union([Polygon([xy[u] for u in e["nodes"]]) for e in r["elements"]]).intersection(poly).area
+
+
 def test_core_off_removes_only_cores_without_inner_walls(p02_plain):
+    """Compared by the slab covered, not by the number of elements (owner 2026-12-24): since a mesh line may stop at a core wall, a core that keeps its slab
+    can hold one element less when the slab of another core is gone."""
     cores = _cores(p02_plain)
     assert sorted(c["inner"] for c in cores) == [False, True, True]     # P02: one bare core, two with walls inside
     on = _plain(p02_plain)
@@ -253,7 +271,10 @@ def test_core_off_removes_only_cores_without_inner_walls(p02_plain):
     for c in cores:
         n_on, n_off = _elements_in(on, c["poly"]), _elements_in(off, c["poly"])
         assert n_on > 0
-        assert n_off == (0 if not c["inner"] else n_on)
+        if c["inner"]:
+            assert n_off > 0 and _covered(off, c["poly"]) == pytest.approx(_covered(on, c["poly"]), abs=1.0)
+        else:
+            assert n_off == 0 and _covered(off, c["poly"]) == pytest.approx(0.0, abs=1.0)
     assert hard_checks(off["metrics"], Params(**P02_PARAMS)) == []
     assert off["metrics"]["columns_on_node"] == off["metrics"]["columns_total"]
 

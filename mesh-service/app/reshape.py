@@ -25,7 +25,7 @@ import math
 from . import shape_metrics as sm
 from .crossturn import _ccw, _narrowest, _Net, _settle
 from .lineturn import BEND_COST, END_COST, _bends_and_ends, _key, on_walls
-from .outline import _shape, _shape_ok
+from .outline import _shape, _shape_ok, known
 from .tune import SPLIT_COST, ask
 
 MAX_MOVES = 60
@@ -34,7 +34,15 @@ JUDGED = 4           # tries per element shown to the judge, the cheapest first
 RINGS = 2            # elements around a try whose nodes settle
 FINE = (20.0, 10.0, 5.0, 2.0, 1.0, 0.4, 0.15, 0.05, 0.02)          # in: how far a node may go in one step while the shapes are evened out
 FINE_ROUNDS = 30
+SQUARE, SQUARE_ROUNDS = (40.0, 20.0, 10.0, 5.0, 2.5, 1.0, 0.4), 12          # the same for the last step (square_up): fewer, larger steps
+SQUARE_PULL = 0.067  # elements per deg off square there: an element 30 deg off costs one
+SQUARE_AIM = 14.7    # deg: it aims a little inside FAIR: aimed at FAIR itself, one element in 40 came to rest a hair over it
+SQUARE_EACH = 1.0    # elements: what every element over that costs there, so one that can become a near rectangle does, and one that cannot gives way
+SQUARE_LEVEL = 0.05  # elements: what a side more than SKEW_STRAIGHT deg off the nearest axis costs there (0.02 until 12-26: l02 and l04 fell short of the hand meshes on straight sides)
+SQUARE_TURNS = 8     # rounds of the last step: the whole floor first, then stretch by stretch and element by element until none gets better
+SQUARE_GIVE = 0.25   # elements: so much more may the shapes cost for every near rectangle won (near rectangles come before the fewest elements)
 FAIR = 15.0          # deg off square: up to here a corner is as good as square
+TILT = math.tan(math.radians(sm.SKEW_STRAIGHT))
 LOOK = 1.0           # elements: from this price on the four things are tried around an element ...
 PRICED = 0.3         # ... and from this one on the nodes around it are evened out
 
@@ -120,17 +128,25 @@ def _held(xy, keep_pts, segs):
     return on, point, point | {u for u in xy if on[u]}
 
 
-def _fine(xy, quads, free, track, limit, at_columns=()):
+def tilted(P, a, b):
+    """Is the side between these two nodes more than SKEW_STRAIGHT deg off the nearest axis?"""
+    dx, dy = abs(P[a][0] - P[b][0]), abs(P[a][1] - P[b][1])
+    return min(dx, dy) > TILT * max(dx, dy)
+
+
+def _fine(xy, quads, free, track, limit, at_columns=(), rings=None, steps=FINE, rounds=FINE_ROUNDS, pull=0.02, fair=FAIR, each=0.0, slim=0.0, level=0.0):
     """The free nodes move, in ever smaller steps, to where the prices of the shapes and the bends around them are lowest. Unlike crossturn._settle, which wants every
     corner near 90 deg, this looks at the worst corner of each element only: that is what the element is priced by. No line gets a bend over 45 deg, and no column
-    (at_columns = their nodes) loses its line up or across. Returns the new points."""
+    (at_columns = their nodes) loses its line up or across. each = what an element over fair costs on top of its price, slim = the width (in) no element
+    goes below, level = the price of a side that is not straight up or across. Returns the new points."""
     from .engine import LINE_AXIS_DEG
+    RECT_TOL, SKEW_FREE, SKEW_BAD, STRIP_WIDE, STRIP_COST, too_bad = sm.RECT_TOL, sm.SKEW_FREE, sm.SKEW_BAD, sm.STRIP_WIDE, sm.STRIP_COST, sm.SKEW_BAD + sm.ANGLE_TOL / 2.0
     P, own = dict(xy), collections.defaultdict(list)
     for q in quads:
         for u in q:
             own[u].append(q)
     lines = collections.defaultdict(list)
-    for t in sm.kink_passes(xy, quads, False)[0]:
+    for t in sm.kink_passes(xy, rings or quads, False)[0]:
         n = t["node"]
         a, b = ((e[0] if e[1] == n else e[1]) for e in t["edges"])
         for u in (a, n, b):
@@ -156,76 +172,89 @@ def _fine(xy, quads, free, track, limit, at_columns=()):
             for u in sides[c]:
                 crosses[u].append(c)
 
-    def bay(q):
-        a, b, c, d = P[q[0]], P[q[1]], P[q[2]], P[q[3]]
-        s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
-        most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
-        if least < 1.0:
-            return 1e6
-        ux, uy, vx, vy, wx, wy, zx, zy = b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1], d[0] - c[0], d[1] - c[1], a[0] - d[0], a[1] - d[1]
-        o = max(abs(atan2(uy * zx - ux * zy, -(ux * zx + uy * zy)) * deg - 90.0), abs(atan2(vy * ux - vx * uy, -(ux * vx + uy * vy)) * deg - 90.0),
-                abs(atan2(wy * vx - wx * vy, -(vx * wx + vy * wy)) * deg - 90.0), abs(atan2(zy * wx - zx * wy, -(wx * zx + wy * zy)) * deg - 90.0))
-        t = 0.0
-        if o > FAIR:
-            t = 0.02 * (o - FAIR)
-            if o > sm.SKEW_FREE:
-                t += 0.1 * (o - sm.SKEW_FREE)
-                if o > sm.SKEW_BAD + sm.ANGLE_TOL / 2.0:
-                    t += 2.0 + 0.5 * (o - sm.SKEW_BAD) + (50.0 if o > 59.0 else 0.0)
-        w = min(s0 + s2, s1 + s3) / 2.0
-        if w < sm.STRIP_WIDE:
-            t += sm.STRIP_COST * (1.0 - w / sm.STRIP_WIDE)
-        if most > limit - 0.5:
-            t += 20.0 + most - limit
-        if most > 10.0 * least:
-            t += 5.0 * (most / least - 10.0)
-        return t
+    around4 = {u: [tuple(q) for q in own[u]] for u in free}
 
-    def turn(a, n, b):
-        (ax, ay), (x, y), (bx, by) = P[a], P[n], P[b]
-        g = abs((atan2(by - y, bx - x) - atan2(y - ay, x - ax)) * deg)
-        g = 360.0 - g if g > 180.0 else g
-        return g * g / 1800.0 + (3.0 if g > 29.9 else 0.0) + (50.0 if g > 44.99 else 0.0)
-
-    def cost(u, top):
+    def cost(u, top):          # the prices of the elements, then the bends (written out in one piece: much of the time of a run goes here)
         t = 0.0
-        for q in own[u]:
-            t += bay(q)
+        for i, j, k, m in around4[u]:
+            a, b, c, d = P[i], P[j], P[k], P[m]
+            s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
+            most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
+            if least < 1.0:
+                t += 1e6
+                if t >= top:
+                    return t
+                continue
+            ux, uy, vx, vy, wx, wy, zx, zy = b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1], d[0] - c[0], d[1] - c[1], a[0] - d[0], a[1] - d[1]
+            o = max(abs(atan2(uy * zx - ux * zy, -(ux * zx + uy * zy)) * deg - 90.0), abs(atan2(vy * ux - vx * uy, -(ux * vx + uy * vy)) * deg - 90.0),
+                    abs(atan2(wy * vx - wx * vy, -(vx * wx + vy * wy)) * deg - 90.0), abs(atan2(zy * wx - zx * wy, -(wx * zx + wy * zy)) * deg - 90.0))
+            z = 0.0
+            if o > fair:
+                z = each + pull * (o - fair)
+                if o > RECT_TOL:
+                    z += 0.02 * (o - RECT_TOL) + 0.08 * max(0.0, o - SKEW_FREE)
+                    if o > too_bad:
+                        z += 2.0 + 0.5 * (o - SKEW_BAD) + (50.0 if o > 59.0 else 0.0)
+            w = min(s0 + s2, s1 + s3) / 2.0
+            if w < STRIP_WIDE:
+                z += STRIP_COST * (1.0 - w / STRIP_WIDE)
+            if w < slim:
+                z += 5.0 + slim - w
+            if most > limit - 0.5:
+                z += 20.0 + most - limit
+            if most > 10.0 * least:
+                z += 5.0 * (most / least - 10.0)
+            t += z
             if t >= top:
                 return t
-        for a, n, b in lines[u]:
-            t += turn(a, n, b)
+        for i, n, k in lines[u]:
+            (ax, ay), (x, y), (bx, by) = P[i], P[n], P[k]
+            g = abs((atan2(by - y, bx - x) - atan2(y - ay, x - ax)) * deg)
+            if g > 180.0:
+                g = 360.0 - g
+            t += g * g / 1800.0 + (3.0 if g > 29.9 else 0.0) + (50.0 if g > 44.99 else 0.0)
+            if t >= top:
+                return t
         for c in crosses[u]:
             if not crossed(c):
                 t += 50.0
+        if level:
+            t += level * sum(tilted(P, u, v) for v in sides[u])
         return t
     needs = {u: sorted({v for q in own[u] for v in q} | {v for t in lines[u] for v in t} | {v for c in crosses[u] for v in sides[c]}) for u in free}
-    for step in FINE:
-        rests, ways = {}, [(step * math.cos(k * math.pi / 6.0), step * math.sin(k * math.pi / 6.0)) for k in range(12)]
-        for _ in range(FINE_ROUNDS):
-            moved = False
-            for u in free:
-                around = [P[v] for v in needs[u]]
-                if rests.get(u) == around:
-                    continue
-                x, y = at = P[u]
-                best, slide = cost(u, math.inf) - 1e-9, track.get(u)
-                for dx, dy in ways:
-                    P[u] = (x + dx, y + dy) if slide is None else slide(x + dx, y + dy)
-                    c = cost(u, best)
-                    if c < best:
-                        best, at = c - 1e-9, P[u]
-                P[u] = at
-                if at == (x, y):
-                    rests[u] = around
-                else:
-                    moved = True
-            if not moved:
-                break
-    return P
+
+    def find():
+        for step in steps:
+            rests, ways = {}, [(step * math.cos(k * math.pi / 6.0), step * math.sin(k * math.pi / 6.0)) for k in range(12)]
+            for _ in range(rounds):
+                moved = False
+                for u in free:
+                    around = [P[v] for v in needs[u]]
+                    if rests.get(u) == around:
+                        continue
+                    x, y = at = P[u]
+                    best, slide = cost(u, math.inf) - 1e-9, track.get(u)
+                    for dx, dy in ways:
+                        P[u] = (x + dx, y + dy) if slide is None else slide(x + dx, y + dy)
+                        c = cost(u, best)
+                        if c < best:
+                            best, at = c - 1e-9, P[u]
+                    P[u] = at
+                    if at == (x, y):
+                        rests[u] = around
+                    else:
+                        moved = True
+                if not moved:
+                    break
+        return {u: P[u] for u in free}
+    key = None if any(track.get(u) is not None and not hasattr(track[u], "key") for u in free) else (
+        "fine", tuple(free), tuple((u, track[u].key) for u in free if track.get(u) is not None), tuple(tuple(around4[u]) for u in free), tuple(tuple(lines[u]) for u in free),
+        tuple(tuple((c, tuple(sides[c])) for c in crosses[u]) for u in free), tuple(tuple(sides[u]) for u in free) if level else None,
+        tuple((v, P[v]) for v in sorted({v for u in free for v in needs[u]})), limit, tuple(steps), rounds, pull, fair, each, slim, level)
+    return {**xy, **(known(key, find) if key else find())}
 
 
-def even_out(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, cols=()):
+def even_out(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, cols=(), rings=None):
     """The free nodes around every element with a price for its shape move a little (_fine), all at once, and where the judge refuses that, group by group.
     Kept only when the shapes cost less and no line bends over 30 deg that did not. Returns (xy, judgement)."""
     bad = [q for q in quads if sm.bay_price([xy[u] for u in q]) >= PRICED]
@@ -246,7 +275,7 @@ def even_out(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, c
         near = {u for q in quads if hot & set(q) for u in q} - held
         track = {u: outline.track(xy[u]) for u in sorted(near & net.rim)} if edge and outline is not None else {}
         free = sorted(u for u in near if u not in net.rim or track.get(u) is not None)
-        P = _fine(xy, quads, free, track, min(p.max_side, p.edge_max_side), columns)
+        P = _fine(xy, quads, free, track, min(p.max_side, p.edge_max_side), columns, rings)
         if price(P) > price(xy) - 0.05 or _narrowest(P, quads) < wide - 0.5:
             continue
         st = ask(judge, P, quads, cur)
@@ -254,6 +283,70 @@ def even_out(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, c
             xy, cur = P, st
             if some is groups:
                 break
+    return xy, cur
+
+
+def square_up(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, cols=(), rings=None):
+    """The last step: no element comes or goes, but every free node may move a little so that more elements are near rectangles (every corner within FAIR of square) and the
+    lines run straighter. The hand meshes have 70 % near rectangles on the tower floors, the tool had 60 %. Taken for the whole floor or for one stretch of elements at a time,
+    and only when there are more near rectangles, or as many and more sides straight up or across, the shapes cost at most SQUARE_GIVE more for each near rectangle won, and there is no split bay, bad shape, thin strip or line bent over 30 deg more than before. After the first round the elements still off
+    square are tried one by one. Returns (xy, judgement)."""
+    def off(P):
+        return [q for q in quads if sm.worst_corner([P[u] for u in q]) > FAIR]
+    if not off(xy):
+        return xy, cur
+    net, held, wide = _Net(quads), _held(xy, keep_pts, segs)[2], _narrowest(xy, quads)
+    columns = sorted(u for u, q in xy.items() if any(math.dist(q, (c["x"], c["y"])) <= 0.5 for c in cols))
+
+    def stretches():
+        """The elements off square now; those that share a node settle together."""
+        out = []
+        for q in off(xy):
+            mine = [g for g in out if g & set(q)]
+            out = [g for g in out if g not in mine] + [set(q).union(*mine)]
+        return sorted(out, key=min)
+
+    def worth(P):
+        c = sm.shape_costs(P, quads)
+        return (len(off(P)), sum(tilted(P, *e) for e in sorted(net.own))), c["shape_price"], (sm.split_bays(P, quads, cols)[0] if cols else 0, c["elements_skew_over_45"], c["thin_strips"])
+    beside = collections.defaultdict(list)          # node on the mesh edge: the next ones along that edge
+    for a, b in (e for e, o in net.own.items() if len(o) == 1):
+        beside[a].append(b)
+        beside[b].append(a)
+
+    def leaves(P, u, slide):
+        """How far the mesh edge on both sides of node u runs off the slab edge (in)."""
+        at = [(P[u][0] + t * (P[v][0] - P[u][0]), P[u][1] + t * (P[v][1] - P[u][1])) for v in beside[u] for t in (0.25, 0.5, 0.75)]
+        return max((math.dist(slide(*q), q) for q in at), default=0.0)
+
+    def settled(hot, edge):
+        """(points, judgement) when the nodes around these elements have moved, or None. A move that is refused is tried again with the nodes held that took the mesh edge
+        off the slab edge: on l04 one of them lost the whole floor 13 near rectangles."""
+        near, stay = {u for q in quads if hot & set(q) for u in q} - held, set()
+        while True:
+            track = {u: outline.track(xy[u]) for u in sorted((near & net.rim) - stay)} if edge and outline is not None else {}
+            free = sorted(u for u in near if u not in net.rim or track.get(u) is not None)
+            P = _fine(xy, quads, free, track, min(p.max_side, p.edge_max_side), columns, rings, SQUARE, SQUARE_ROUNDS, SQUARE_PULL, SQUARE_AIM, SQUARE_EACH, wide, SQUARE_LEVEL)
+            (n, a, c), (m, b, d) = worth(P), worth(xy)
+            if n >= m or a > b + 0.01 + SQUARE_GIVE * (m[0] - n[0]) or any(u > v for u, v in zip(c, d)) or _narrowest(P, quads) < wide - 0.5:
+                return None
+            st = ask(judge, P, quads, cur)
+            if no_worse(st, cur) and st["m"].get("kinks_all_over_30", 0) <= cur["m"].get("kinks_all_over_30", 0):
+                return P, st
+            gone = {u for u, slide in track.items() if slide is not None and P[u] != xy[u] and leaves(P, u, slide) > leaves(xy, u, slide) + 0.5}
+            if not gone:
+                return None
+            stay |= gone
+    for turn in range(SQUARE_TURNS):
+        better, groups = False, stretches()
+        for some, edge in [(groups, True), (groups, False)] + ([([g], True) for g in groups] if len(groups) > 1 else []) + ([([set(q)], True) for q in off(xy)] if turn else []):
+            got = settled(set().union(*some), edge)
+            if got is not None:
+                (xy, cur), better = got, True
+                if some is groups:
+                    break
+        if turn and not better or not off(xy):
+            break
     return xy, cur
 
 

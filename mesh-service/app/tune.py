@@ -56,7 +56,9 @@ OUTLINE_COST = 2    # ... and one piece of gap or overhang at the slab edge (12 
 EDGE_COST = 4       # ... and to the final pick, where no later step can close it any more
 SPLIT_COST = 10     # elements one column bay split in two is worth between two finished meshes (owner 12-18: one element per bay, then straight lines,
                     # then near-rectangles, then the fewest elements); what the shape of an element costs is in shape_metrics.bay_price
-LEAN_COST = 6       # ... and one line that leans from a slab corner to a column (owner 12-24: the line of the column goes straight on to the slab edge)
+STOP_COST = 1       # ... and one line that stops at a wall (owner 12-24: allowed, the hand meshes have 38 on the 12 floors), so that it buys something
+LEAN_COST = 16      # ... and one line that leans from a slab corner to a column (owner 12-24: the line of the column goes straight on to the slab edge). A shape he turned
+                    # down costs more than a split bay: at 6 such a line came back on l02, where the mesh with it had 15 elements and 3 split bays less
 
 
 def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> list[tuple[str, int, str]]:
@@ -86,6 +88,8 @@ def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> li
         out.append(("zero_edges", m["zero_length_edges"], f"{m['zero_length_edges']} zero-length edge(s)"))
     if NEW_HARD_CHECKS and m.get("hanging_nodes", 0):
         out.append(("hanging", m["hanging_nodes"], f"{m['hanging_nodes']} hanging node(s): elements not connected"))
+    if NEW_HARD_CHECKS and m.get("crowded_nodes", 0):
+        out.append(("crowded", m["crowded_nodes"], f"{m['crowded_nodes']} node(s) with more than 4 elements"))
     if NEW_HARD_CHECKS and m.get("overlapping_elements", 0):
         out.append(("overlap", m["overlapping_elements"], f"{m['overlapping_elements']} element(s) on top of another element or slab"))
     if NEW_HARD_CHECKS and m.get("kinks_all_over_45", 0):
@@ -111,9 +115,10 @@ def hard_items(m: dict, params: Params | None = None, shape: bool = False) -> li
         if m.get("elements_over_openings", 0):
             out.append(("over_openings", m["elements_over_openings"], f"{m['elements_over_openings']} element(s) over an opening"))
         gw, gp = m.get("outline_gap_widest_in", 0.0), m.get("outline_gap_pct", 0.0)
-        if gw > GAP_WIDTH_MAX or gp > OUTLINE_PCT_MAX:
+        wide = GAP_WIDTH_MAX if params.edge_tol is None else min(GAP_WIDTH_MAX, max(params.edge_tol, 1.0))
+        if gw > wide or gp > OUTLINE_PCT_MAX:
             # the count grows with the width and the area, so a pass that makes a gap bigger is "worse" even if it was already broken
-            n = (math.ceil(gw / GAP_WIDTH_MAX) if gw > GAP_WIDTH_MAX else 0) + (math.ceil(gp / OUTLINE_PCT_MAX) if gp > OUTLINE_PCT_MAX else 0)
+            n = (math.ceil(gw / wide) if gw > wide else 0) + (math.ceil(gp / OUTLINE_PCT_MAX) if gp > OUTLINE_PCT_MAX else 0)
             out.append(("outline_gap", n, f"slab not meshed: {gp:.2f}% of the slab, widest piece {gw:.0f} in"))
         if m.get("outline_over_pct", 0.0) > OUTLINE_PCT_MAX:
             out.append(("outline_over", math.ceil(m["outline_over_pct"] / OUTLINE_PCT_MAX), f"mesh beyond the slab edge: {m['outline_over_pct']:.2f}% of the slab"))
@@ -180,18 +185,18 @@ def _broken_cost(m: dict, params: Params) -> float:
 
 def _shape_score(m: dict) -> float:
     return (m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0) + SPLIT_COST * m.get("split_bays", 0) + LEAN_COST * m.get("leaning_lines", 0)
-            + m.get("shape_price", 0.0))
+            + STOP_COST * m.get("wall_stops", 0) + m.get("shape_price", 0.0))
 
 
 def finalist_rank(m: dict, params: Params) -> tuple:
-    """The order of finished meshes: no core rule broken, no element over an opening, no bend over 45 deg and no side over the limit, then fewest elements plus the price of split bays, bends, bad
+    """The order of finished meshes: no core rule broken, no element over an opening, no node with more than 4 elements, no bend over 45 deg and no side over the limit, then fewest elements plus the price of split bays, bends, bad
     shapes and what is wrong. A mesh that passes every rule no longer goes before all others (owner's order: one element per bay comes first): on p01 a gap of 48 in at the slab edge
     weighed more than 14 split bays."""
     core = core_broken_count(m, params)
     prof = broken_profile(m, params)
     if "area" in prof and 100.0 * (abs(m["area_error"]) - AREA_TOL) <= m.get("outline_gap_pct", 0.0) + m.get("outline_over_pct", 0.0):
         core -= 1          # what gap and overhang do not explain is within the area rule: that rule is gap minus overhang, so a mesh that overhangs more can pass it: here both are counted on their own (still broken, still priced)
-    return core, m.get("elements_over_openings", 0), m.get("kinks_all_over_45", 0) > 0 or bool({"side_interior", "side_edge"} & set(prof)), _shape_score(m) + _broken_cost(m, params)
+    return core, m.get("elements_over_openings", 0) + m.get("crowded_nodes", 0), m.get("kinks_all_over_45", 0) > 0 or bool({"side_interior", "side_edge"} & set(prof)), _shape_score(m) + _broken_cost(m, params)
 
 
 NEAR_TIE = 0.01         # finished meshes that break a rule and score within this share of the best are equal: the price of what is broken is an estimate
@@ -230,12 +235,15 @@ MAX_WORKERS = 24
 WORKER_TIMEOUT = 900      # s; a worker that hangs is stopped and its share is built in this process
 
 
-def _workers(n: int) -> int:
+def _workers(n: int, long: bool = False) -> int:
+    """How many of n jobs run at once. long = jobs of a minute and more: two of them on one core take nearly twice as long each, so there is one for each real core
+    (half of what the system counts on a large machine)."""
     import os
     env = os.environ.get("MESH_TUNE_WORKERS")
     if env and env.isdigit():
         return max(1, min(n, int(env)))
-    return max(1, min(n, MAX_WORKERS, (os.cpu_count() or 1) - 1))
+    cpus = os.cpu_count() or 1
+    return max(1, min(n, MAX_WORKERS, cpus // 2 if long and cpus >= 16 else cpus - 1))
 
 
 def _do(job: tuple) -> dict:
@@ -260,11 +268,11 @@ def _build_many(floor: dict, params: list) -> list:
     return _do_many([("build", floor, p) for p in params])
 
 
-def _do_many(jobs: list, one_each: bool = False) -> list:
+def _do_many(jobs: list, one_each: bool = False, together: list | None = None) -> list:
     """The result of every job, in order. Parallel in worker processes (app._final_worker) when possible, each worker taking every n-th one, or, with one_each,
-    a process for each job (long ones of different length); any trouble with a worker falls back to doing its share in this process, so the result is the
+    a process for each job (long ones of different length; together = lists of positions, one list for each process, in the order they start); any trouble with a worker falls back to doing its share in this process, so the result is the
     same either way."""
-    n = _workers(len(jobs))
+    n = _workers(len(jobs), one_each)
     if n <= 1 or len(jobs) < 2:
         return [_do(j) for j in jobs]
     import os
@@ -276,7 +284,7 @@ def _do_many(jobs: list, one_each: bool = False) -> list:
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
 
-    shares = [[i] for i in range(len(jobs))] if one_each else [range(k, len(jobs), n) for k in range(n)]
+    shares = together or ([[i] for i in range(len(jobs))] if one_each else [range(k, len(jobs), n) for k in range(n)])
 
     def share(which):
         mine = [jobs[i] for i in which]
@@ -298,9 +306,11 @@ def _do_many(jobs: list, one_each: bool = False) -> list:
 
 
 def cut_openings(floor: dict, base: Params, solids: list, best: list | None = None) -> list:
-    """The openings cut into the finished meshes of the solid slab (those at the positions `best`, else the first CUT_BEST) and into their grids, the sides of each opening in either order.
+    """The openings cut into the finished meshes of the solid slab (those at the positions `best`, else the first CUT_BEST) and into their grids. Into the meshes with the sides of each
+    opening in either order; into the grids in one, for the other never came out better by more than 0.2 of 145 points on 12 floors and made the longest runs.
     Returns [(result, which solid mesh, grid, flip, spokes)], best first by the order of finished meshes: which solid mesh is best says little about the mesh with the openings."""
-    ways = [(k, grid, flip) for k in (range(min(CUT_BEST, len(solids))) if best is None else best) for grid in (False, True) if not grid or solids[k].get("plain") for flip in (False, True)]
+    ways = [(k, grid, flip) for k in (range(min(CUT_BEST, len(solids))) if best is None else best) for grid in (False, True) if not grid or solids[k].get("plain")
+            for flip in ((False,) if grid else (False, True))]
     ways = [(*w, False) for w in ways] + [(k, False, False, True) for k in sorted({w[0] for w in ways})]          # and every mesh once more with Params.spokes
     jobs = [("cut", floor, replace(base, spokes=True) if spokes else base, solids[k], grid, flip) for k, grid, flip, spokes in ways]
     done = _do_many(jobs, one_each=True)
@@ -357,6 +367,10 @@ def auto_tune(floor: dict, base: Params | None = None, sizes=None, fractions=Non
     picked from the meshes WITH the openings (cut_openings). Separate slabs are tuned and cut each on its own; the best few of each are tried side by side (put_together).
     """
     base = base or Params()
+    from .slab import prepared
+    ready = prepared(floor, base, lambda f, q: auto_tune(f, q, sizes, fractions, finalists))
+    if ready is not None:
+        return ready
     if base.split_slabs:
         from .engine import better_whole, of_floor, slab_parts
         parts = slab_parts(floor, base)
@@ -421,13 +435,14 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
     finals = []
     if base.line_merge or base.post_passes:
         # the top `finalists_top` by the plain score, then the best of every other target size by the kinds score. Two settings that gave the same mesh count once.
-        picked, seen, sizes_seen = [], set(), set()
+        picked, seen, sizes_seen, large = [], set(), set(), []
 
         def take(p, r):
             mesh = _mesh_of(r)
             if mesh not in seen:
                 seen.add(mesh)
                 picked.append(p)
+                large.append(len(r["elements"]))
                 sizes_seen.add(p.target_size)
         for apart in ways:
             mine, had = [t for t in ranked if t[2].split_leaning == apart], len(picked)
@@ -442,7 +457,8 @@ def _tuned(floor: dict, base: Params, sizes, fractions, finalists: int) -> list:
                 if p.target_size not in sizes_seen:
                     take(p, r)
         picked = [replace(p, line_merge=base.line_merge, post_passes=base.post_passes, beside=base.beside, draft=with_openings is not floor) for p in picked]
-        for q, r in zip(picked, _build_many(floor, picked)):
+        order = [[k] for k in sorted(range(len(picked)), key=lambda k: -large[k])]          # the longest builds start first; the order of the results stays
+        for q, r in zip(picked, _do_many([("build", floor, q) for q in picked], one_each=True, together=order)):
             if r["status"] == "SUCCEEDED":
                 m = r["metrics"]
                 finals.append(((core_broken_count(m, base), broken_count(m, base), m["element_count"] + KINK_COST * m.get("kinks_all_over_30", 0)), len(finals), q, r))

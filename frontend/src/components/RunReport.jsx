@@ -9,6 +9,7 @@ import { useState } from 'react'
 import { api } from '../lib/api.js'
 import { clock } from '../lib/columns.js'
 import { mappingText } from '../lib/copyMesh.js'
+import { settingsText } from '../lib/meshParams.js'
 
 function Check({ ok, children }) {
   return <li className={ok ? 'pass' : 'fail'}>{ok ? '✓' : '✗'} {children}</li>
@@ -54,7 +55,7 @@ export default function RunReport({ run }) {
         {m.column_bays > 0 && <><dt>Bays</dt><dd>{m.split_bays} of {m.column_bays} column bays are split</dd></>}
         {run.params.columns && <><dt>Columns</dt><dd className="wrap">{run.params.columns.source === 'P3D' ? `P3D model: ${run.params.columns.source_filename}` : 'Gravity model'}</dd></>}
         {run.params.run_seconds && <><dt>Time</dt><dd>{clock(run.params.run_seconds)}</dd></>}
-        <dt>Settings</dt><dd>h {run.params.target_size} in · s {run.params.snap_tol} in · wall {run.params.wall_snap_tol} in</dd>
+        <dt>Settings</dt><dd>{settingsText(run.params)}</dd>
         <dt>Engine</dt><dd>{run.engine_version}{run.auto_tuned ? ' · auto-tuned' : ''}</dd>
         {run.tuning && <><dt>Search</dt><dd>{run.tuning.trials.length} settings tried, {run.tuning.passed_all_rules ? 'best one passes every rule' : 'none passed every rule - least-bad shown'}</dd></>}
       </dl>
