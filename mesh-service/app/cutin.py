@@ -208,9 +208,10 @@ def _drop_lines(xy, quads, keep_pts, segs, judge, cur, no_worse):
             return xy, quads, cur
 
 
-def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True, flip=False):
+def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True, flip=False, reach=MOVE):
     """removed = the openings (one polygon each) to cut out of the mesh. edge_moves: as the last way out a plain node of the mesh edge may move onto a
-    side (cheap, but slab at the edge may stay open). flip: the level sides of each opening first, not the upright ones. Returns (xy, quads)."""
+    side (cheap, but slab at the edge may stay open). flip: the level sides of each opening first, not the upright ones.
+    reach: how far a mesh line moves onto a side (0 = every side gets a line of its own). Returns (xy, quads)."""
     lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
     xy, quads = dict(xy), [list(q) for q in quads]
     lay = sorted(removed, key=lambda g: g.bounds)
@@ -220,21 +221,21 @@ def cut(xy, quads, removed, keep_pts, segs, log=None, edge_moves=True, flip=Fals
         for k, c, lo, hi in sorted(_sides(poly), key=lambda s: (-s[0],) + s[1:]) if flip else _sides(poly):
             net, o = _Net(quads), 1 - k
 
-            def moved(reach):
-                """The mesh line within reach put onto the side: (points, already there), or None. A plain node of the mesh edge moves only as the last way out (FAR)."""
-                got = _path_near(xy, net, k, c, lo, hi, reach)
+            def moved(far):
+                """The mesh line within far put onto the side: (points, already there), or None. A plain node of the mesh edge moves only as the last way out (FAR)."""
+                got = _path_near(xy, net, k, c, lo, hi, far)
                 if got is None:
                     return None
                 pts = dict(xy)
                 for u in got[1]:
                     to = [xy[u][0], xy[u][1]]
                     to[k] = c
-                    if abs(xy[u][k] - c) > 1e-6 and ((u in net.rim and (reach < FAR or not edge_moves)) or any(math.dist(xy[u], q) <= 0.5 for q in keep_pts)
+                    if abs(xy[u][k] - c) > 1e-6 and ((u in net.rim and (far < FAR or not edge_moves)) or any(math.dist(xy[u], q) <= 0.5 for q in keep_pts)
                                                      or any(w.distance(Point(xy[u])) <= 0.5 < w.distance(Point(to)) for w in lines)):
                         return (xy, True) if got[0] <= ON else None
                     pts[u] = tuple(to)
                 return None if _fold(pts, quads, set(got[1])) else (pts, got[0] <= ON)
-            got = moved(MOVE)
+            got = moved(reach)
             how = None if got is None else "on" if got[1] else "moved"
             if got is None:
                 # the row that the side runs through, found where the side crosses the most elements
@@ -295,6 +296,7 @@ def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=
     from . import outline, post
     from .engine import slab_beside
     fixed = _fixed(cols, segs)
+    ops = list({g.wkb: g for g in ops}.values())          # the openings of one shaft are all the whole shaft (openings.whole_shafts)
     fewer = post.for_fewer(post._no_worse)
     # per slab part: rows of elements end where the slab ends, so an opening across a joint is cut on each side of it
     ops = [h for g in ops for s in getattr(solid, "geoms", [solid]) for h in ([g] if s.contains(g) else _parts(g.intersection(s)))]
@@ -302,15 +304,18 @@ def run(xy, quads, solid, ops, cols, segs, p, measure, rim=None, log=None, flip=
     if not near:
         return None if once else (xy, quads, solid)
     hold = fixed + list(outline._Outline(solid).corners)
-    if once and all(_cut_what_opens(xy, quads, near, hold, segs, None, e, flip) == _cut_what_opens(xy, quads, near, hold, segs, None, e, not flip) for e in (True, False)):
+    if once and all(_cut_what_opens(xy, quads, near, hold, segs, None, e, flip) == _cut_what_opens(xy, quads, near, hold, segs, None, e, not flip) for e in (True, False)) \
+            and _cut_what_opens(xy, quads, near, hold, segs, None, False, flip, 0.0) == _cut_what_opens(xy, quads, near, hold, segs, None, False, not flip, 0.0):
         return None
     slab = solid.difference(unary_union(near))
     n1, best = len(quads), None
     ol = outline._Outline(slab, slab_beside(p))
     after = fixed + list(ol.corners)
-    for edge_moves in (True, False):
+    for edge_moves, reach in ((True, MOVE), (False, MOVE), (False, 0.0)):
+        if not reach and not best[1][2]["profile"].get("kinks45"):          # a line that is pulled over to an opening may bend too much: then every side gets its own line
+            break
         steps = []
-        start = _cut_what_opens(xy, quads, near, hold, segs, steps, edge_moves, flip)
+        start = _cut_what_opens(xy, quads, near, hold, segs, steps, edge_moves, flip, reach)
         if not start[1]:                       # nothing is left of the slab
             return {}, [], slab
         if best is not None and start == best[3]:
@@ -496,7 +501,7 @@ def finish(floor, p, r, grid=False, flip=False, once=False):
     mesh was made from (r["plain"], before its lines were ended), not into the finished mesh. flip: see cut. once: see run (None = the same as with the other flip)."""
     from shapely import from_wkb
     from shapely.prepared import prep
-    from . import outline, post, reshape
+    from . import outline, post, reshape, seams, wallstop
     from .engine import _parent_of, _rejected, _suggest_exclusions, column_key, measure_mesh, segment_key, shell_key, slab_beside
     from .openings import opening_polys, pieces
     from .shape_metrics import Kept
@@ -553,11 +558,14 @@ def finish(floor, p, r, grid=False, flip=False, once=False):
         if measure(a, b, slab, rim, True).get("overlapping_elements", 0) <= measure(xy, quads, slab, rim, True).get("overlapping_elements", 0):
             xy, quads, original = a, b, o2
         ol, st = outline._Outline(slab, slab_beside(p)), judge(xy, quads)
-        for poly in sorted(ops, key=lambda g: (g.bounds, g.wkb)):          # again, now that the mesh edge has settled
+        for poly in sorted({g.wkb: g for g in ops}.values(), key=lambda g: (g.bounds, g.wkb)):          # again, now that the mesh edge has settled
             xy, quads, st = _sides_and_corners(xy, quads, poly, slab, hold, segs, judge, st, ol)
         judge, no_worse = post.keep_out(judge, xy, quads, slab, slab_beside(p))
         xy, quads, st, _, became = reshape.run(xy, quads, hold, segs, p, judge, judge(xy, quads), no_worse, ol, cols)
         original = {became.get(u, u) for u in original}
+        if p.line_turns:
+            xy, quads, st, _ = wallstop.run(xy, quads, hold, segs, p, judge, st, no_worse, ol, cols)
+            xy, quads, original, st, _, _ = seams.last(xy, quads, original, hold, segs, p, judge, st, no_worse, ol, cols)
     xy, quads, ids = post.compact(xy, quads)
     original = {ids[u] for u in original if u in ids}
     n_pre = len(warnings)                                 # what comes after this is measured again when the slabs of a floor are joined
@@ -622,6 +630,9 @@ def _opened(floor, ops, solid, cells):
 
 
 def moved_note(o):
+    if o.get("shaft"):
+        return {"kind": "OPENING", "uid": "shaft at " + ", ".join(f"{v:.0f}" for v in o["at"][:2]),
+                "reason": f"the whole shaft is open: {o['shaft']} sq ft of slab between its openings is left out"}
     if o.get("straight"):
         return {"kind": "OPENING", "uid": "opening at " + ", ".join(f"{v:.0f}" for v in o["at"][:2]),
                 "reason": f"drawn a little off square: sides put straight, outward by up to {o['straight']:g} in"}

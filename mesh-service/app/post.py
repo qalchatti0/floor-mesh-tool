@@ -452,7 +452,7 @@ def _lines_and_edge(xy, quads, original, p, judge_edge, cur, geo, domain, target
 def _join_lines(xy, quads, original, turn_nodes, cur, info, hold, p, judge_edge, edge_no_worse, geo, cols, segs, shape, passed):
     """Two lines each needed on one side only become one line (app/crossturn.py), three rows become one (app/lanes.py); last, when the edge has settled. A line that
     turned can leave two lines side by side, so the three steps go on until none of them saves anything. passed: see lanes.run. Returns (xy, quads, original, judgement, info)."""
-    from . import crossturn, lanes, lineturn, outline
+    from . import crossturn, lanes, lineturn, outline, seams
     info, fewer, changed = dict(info), for_fewer(edge_no_worse), False
     info["crossing_turns"] = info["crossing_turns_saved"] = 0
     for k in range(MAX_LINE_ROUNDS):
@@ -462,6 +462,14 @@ def _join_lines(xy, quads, original, turn_nodes, cur, info, hold, p, judge_edge,
         info["rows_merged_saved"] += n0 - len(quads)
         original = {became.get(u, u) for u in original}
         turn_nodes = {became.get(u, u) for u in turn_nodes} & {u for q in quads for u in q}
+        if p.row_shift:
+            n1 = len(quads)
+            xy, quads, cur, more, became = seams.run(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape, cols)
+            n += more
+            info["rows_merged"] += more
+            info["rows_merged_saved"] += n1 - len(quads)
+            original = {became.get(u, u) for u in original}
+            turn_nodes = {became.get(u, u) for u in turn_nodes} & {u for q in quads for u in q}
         xy, quads, cur, joined, became, ends = lanes.run(xy, quads, hold, segs, p, judge_edge, cur, fewer, shape, cols=cols, passed=passed) if p.row_shift else (xy, quads, cur, 0, {}, set())
         info["lanes_joined"] = info.get("lanes_joined", 0) + joined
         original = {became.get(u, u) for u in original}
@@ -559,13 +567,17 @@ def run(xy, quads, original, p, domain, area_domain, cols, segs, measure, warnin
     xy, quads, original, cur, more = first
     info.update(more)
     if p.line_turns and not p.draft:          # last the shapes; a mesh that still gets its openings has this done after they are cut (app/cutin.py)
-        from . import lineturn, outline, reshape
+        from . import lineturn, outline, reshape, wallstop
         from .engine import slab_beside
         hold = [(c["x"], c["y"]) for c in cols] + lineturn.hard_ends(segs) + list(outline._Outline(target).corners)
         judge, no_worse = keep_out(judge_edge, xy, quads, domain, slab_beside(p))
         xy, quads, cur, info["reshaped"], became = reshape.run(xy, quads, hold, segs, p, judge, judge(xy, quads), no_worse,
                                                                outline._Outline(target, slab_beside(p)), cols)
         original = {became.get(u, u) for u in original}
+        xy, quads, cur, info["wall_moves"] = wallstop.run(xy, quads, hold, segs, p, judge, cur, no_worse, outline._Outline(target, slab_beside(p)), cols)
+        from . import seams
+        xy, quads, original, cur, rows, more = seams.last(xy, quads, original, hold, segs, p, judge, cur, no_worse, outline._Outline(target, slab_beside(p)), cols)
+        info["rows_merged"], info["wall_moves"] = info.get("rows_merged", 0) + rows, info["wall_moves"] + more
     xy, quads, ids = compact(xy, quads)
     original = {ids[n] for n in original if n in ids}
     return xy, quads, original, target, info

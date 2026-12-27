@@ -114,6 +114,52 @@ def _pairs_at(arms):
     return tuple(out)
 
 
+WALL_RUN = 12.0          # in: so much of the side of an element has to lie along the wall whose end or node stands on it
+
+
+def conform(xy, quads, hanging, segs, tol=0.5):
+    """Where mesh lines stop at a wall (owner rule 12-24, as in the hand meshes): the end of a wall, or a node on it, may stand on the side of the element across
+    the line of that wall when the side runs along the wall from there. hanging = engine._hanging_nodes: [(node, (a, b))].
+    Returns (the elements with those nodes put into their sides, [(node, (a, b))] = the stops). Every other node on a side stays what it is: a broken connection."""
+    walls = [((g["x1"], g["y1"]), (g["x2"], g["y2"])) for g in segs if g.get("kind") == "WALL"]
+    stops = []
+    for u, (a, b) in hanging:
+        (ax, ay), (bx, by) = xy[a], xy[b]
+        L = math.hypot(bx - ax, by - ay)
+        ux, uy = (bx - ax) / L, (by - ay) / L
+
+        def along(q):
+            return (q[0] - ax) * ux + (q[1] - ay) * uy, abs((q[0] - ax) * uy - (q[1] - ay) * ux)
+        t, spans = along(xy[u])[0], []
+        for w in walls:
+            (t0, d0), (t1, d1) = along(w[0]), along(w[1])
+            if t0 > t1:
+                (t0, d0), (t1, d1) = (t1, d1), (t0, d0)
+            lo, hi = max(t0, 0.0), min(t1, L)
+            if hi - lo > tol and all(d0 + (d1 - d0) * (s - t0) / (t1 - t0) <= 2.0 * tol for s in (lo, hi)):
+                spans.append((lo, hi))
+        lo, hi = t, t                    # the stretch of wall around the node: pieces that touch are one wall
+        for _ in spans:
+            for s0, s1 in spans:
+                if s0 <= hi + tol and s1 >= lo - tol:
+                    lo, hi = min(lo, s0), max(hi, s1)
+        if hi - lo >= min(WALL_RUN, 0.5 * L):
+            stops.append((u, (a, b)))
+    if not stops:
+        return quads, []
+    put = collections.defaultdict(list)
+    for u, e in stops:
+        put[e].append(u)
+    out = []
+    for q in quads:
+        r = []
+        for k in range(len(q)):
+            a, b = q[k], q[(k + 1) % len(q)]
+            r += [a, *sorted(put.get((a, b) if a < b else (b, a), ()), key=lambda u: math.dist(xy[u], xy[a]))]
+        out.append(r)
+    return out, stops
+
+
 def kink_passes(xy, quads, zigzags=True):
     """
     All-node kinks (ported from the study ruler demo_lib.kink_passes). Returns (passes, corners, zigzags).
@@ -269,7 +315,7 @@ def _corners(q):
     return out
 
 
-SKEW_FREE = 30.0         # deg off square: up to here a corner has no price
+SKEW_FREE = 30.0         # deg off square: here a corner costs one element; from RECT_TOL (a near rectangle, no price) the price rises evenly to it
 SKEW_BAD = 45.0          # ... from here on it is a bad shape: one side that comes to a square corner between two others can always halve it, so more than this is never needed there
 SKEW_COSTS = 1.0, 3.0    # elements an element is worth whose worst corner stands just over SKEW_FREE, and at SKEW_BAD (evenly between them)
 BAD_COST = 3.0           # ... that much more just over SKEW_BAD
@@ -282,7 +328,7 @@ ANGLE_TOL = 0.05         # deg: a corner this little over SKEW_BAD is not over i
 def corner_price(worst):
     """What an element costs, in elements, whose worst corner stands this many deg off square."""
     if worst <= SKEW_FREE:
-        return 0.0
+        return SKEW_COSTS[0] * max(0.0, worst - RECT_TOL) / (SKEW_FREE - RECT_TOL)
     if worst <= SKEW_BAD + ANGLE_TOL:
         return SKEW_COSTS[0] + (SKEW_COSTS[1] - SKEW_COSTS[0]) * (worst - SKEW_FREE) / (SKEW_BAD - SKEW_FREE)
     return SKEW_COSTS[1] + BAD_COST + (worst - SKEW_BAD) / BAD_STEP
@@ -304,12 +350,17 @@ def bay_price(q):
     return corner_price(worst_corner(q)) + STRIP_COST * max(0.0, 1.0 - width_of(q) / STRIP_WIDE)
 
 
+@functools.lru_cache(maxsize=100000)
+def _form(q):
+    """(worst corner off square, width) of the element with these corners. A trial move changes a few elements, so nearly every one is looked up."""
+    return worst_corner(q), width_of(q)
+
+
 def shape_costs(xy, quads):
     """The metrics about bad shapes: what all shapes cost in elements, the elements with a corner over SKEW_BAD off square, the thin strips."""
     price, bad, thin = 0.0, 0, 0
     for q in quads:
-        c = [xy[u] for u in q]
-        worst, wide = worst_corner(c), width_of(c)
+        worst, wide = _form(tuple([xy[u] for u in q]))
         price += corner_price(worst) + STRIP_COST * max(0.0, 1.0 - wide / STRIP_WIDE)
         bad += worst > SKEW_BAD + ANGLE_TOL
         thin += wide < STRIP_WIDE
@@ -323,13 +374,17 @@ LEAN_LEAST = 60.0        # in: a column nearer to the corner than this leaves no
 BIG_HOLE = 565.0         # in: the longest side an element may have. A hole longer than this has a mesh line on its side anyway
 
 
+HAIRLINE = 0.25          # in: a hole narrower than twice this is where two slab parts meet, not an opening
+
+
 def slab_corners(domain, turn=CORNER_TURN, small=False):
     """[(x, y, way of the slab edge before it, way of the edge after it)] of the slab corners (deg), those of a hole longer than BIG_HOLE too. Around a smaller opening one
     side from each corner to a column of the bay is the mesh with the fewest elements, and those sides may lean (Params.spokes): small = its corners only."""
     out = []
     for poly in getattr(domain, "geoms", [domain]):
         big = [r for r in poly.interiors if max(r.bounds[2] - r.bounds[0], r.bounds[3] - r.bounds[1]) > BIG_HOLE]
-        for ring in [r for r in poly.interiors if r not in big] if small else [poly.exterior, *big]:
+        big = [r for r in big if not Polygon(r).buffer(-HAIRLINE).is_empty]          # a gap between two slab parts with no width has no corners
+        for ring in [r for r in poly.interiors if r not in big and not Polygon(r).buffer(-HAIRLINE).is_empty] if small else [poly.exterior, *big]:
             cs = [c for k, c in enumerate(ring.coords[:-1]) if k == 0 or math.dist(c, ring.coords[k - 1]) > 1.0]
             for k, p in enumerate(cs):
                 a, b = cs[k - 1], cs[(k + 1) % len(cs)]
@@ -416,6 +471,37 @@ def skewed_elements(xy, quads, tol=30.0):
 BAY_MIN, BAY_MAX, BAY_TILT, BAY_CLEAR, BAY_OFF = 120.0, 565.0, 15.0, 40.0, 60.0
 
 
+def _off_line(p, a, b, L):
+    """Distance of p from the straight line a-b, measured inside its length L."""
+    t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L
+    return abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / L if 0.0 <= t <= L else min(math.dist(p, a), math.dist(p, b))
+
+
+@functools.lru_cache(maxsize=16)
+def _bays(pts):
+    """The bays between these columns: [(column, column, distance)]. They do not change while the mesh does."""
+    tan, out = math.tan(math.radians(BAY_TILT)), []
+    for i, a in enumerate(pts):
+        for b in pts[i + 1:]:
+            if b[0] - a[0] > BAY_MAX:
+                break
+            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
+            L = math.hypot(dx, dy)
+            if BAY_MIN <= L <= BAY_MAX and min(dx, dy) <= tan * max(dx, dy) \
+                    and not any(c != a and c != b and _off_line(c, a, b, L) < BAY_CLEAR for c in pts if a[0] - BAY_CLEAR <= c[0] <= b[0] + BAY_CLEAR):
+                out.append((a, b, L))
+    return out
+
+
+MAX_AT_NODE = 4          # elements that may share one node (owner 12-26: five at one node is an error, his hand meshes have four)
+
+
+def crowded_nodes(quads):
+    """How many elements too many meet at the nodes: 0 when no node has more than MAX_AT_NODE elements."""
+    at = collections.Counter(u for q in quads for u in set(q))
+    return sum(n - MAX_AT_NODE for n in at.values() if n > MAX_AT_NODE)
+
+
 def split_bays(xy, quads, cols):
     """One element per bay (owner rule 12-14). A bay = two neighbouring columns 120 to 565 in apart, in line within 15 deg of x or y, with no column
     between them. Returns (bays whose two columns are joined by two or more sides instead of one, bays looked at)."""
@@ -434,36 +520,24 @@ def split_bays(xy, quads, cols):
         for k in range(len(q)):
             nb[q[k]].add(q[k - 1])
             nb[q[k - 1]].add(q[k])
-    tan = math.tan(math.radians(BAY_TILT))
-
-    def off(p, a, b, L):                    # distance from the straight line a-b, measured inside its length
-        t = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L
-        return abs((p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])) / L if 0.0 <= t <= L else min(math.dist(p, a), math.dist(p, b))
     split = total = 0
-    for i, a in enumerate(pts):
-        for b in pts[i + 1:]:
-            if b[0] - a[0] > BAY_MAX:
-                break
-            dx, dy = abs(b[0] - a[0]), abs(b[1] - a[1])
-            L = math.hypot(dx, dy)
-            if not BAY_MIN <= L <= BAY_MAX or min(dx, dy) > tan * max(dx, dy) or node[a] is None or node[b] is None:
-                continue
-            if any(c != a and c != b and off(c, a, b, L) < BAY_CLEAR for c in pts if a[0] - BAY_CLEAR <= c[0] <= b[0] + BAY_CLEAR):
-                continue
-            total += 1
-            cur, n, seen = node[a], 0, {node[a]}
-            while cur != node[b] and n < 12:
-                if node[b] in nb[cur]:
-                    cur = node[b]
-                else:
-                    go = [(off(xy[v], a, b, L), v) for v in nb[cur] if v not in seen and math.dist(xy[v], b) < math.dist(xy[cur], b) and off(xy[v], a, b, L) < BAY_OFF]
-                    if not go:
-                        n = 0
-                        break
-                    cur = min(go)[1]
-                    seen.add(cur)
-                n += 1
-            split += n >= 2
+    for a, b, L in _bays(tuple(pts)):
+        if node[a] is None or node[b] is None:
+            continue
+        total += 1
+        cur, n, seen = node[a], 0, {node[a]}
+        while cur != node[b] and n < 12:
+            if node[b] in nb[cur]:
+                cur = node[b]
+            else:
+                go = [(_off_line(xy[v], a, b, L), v) for v in nb[cur] if v not in seen and math.dist(xy[v], b) < math.dist(xy[cur], b) and _off_line(xy[v], a, b, L) < BAY_OFF]
+                if not go:
+                    n = 0
+                    break
+                cur = min(go)[1]
+                seen.add(cur)
+            n += 1
+        split += n >= 2
     return split, total
 
 
@@ -589,9 +663,9 @@ def outline_match(slab, xy, quads, min_piece=1.0, rim_cores=None, cells=None):
             "gaps": gaps, "overhangs": overs, "mesh": mesh}
 
 
-def shape_summary(xy, quads):
-    """The M13-M15 numbers in one dict (rounded), for metrics and comparison scripts."""
-    k = [d for _, d in line_kinks(xy, quads)]
+def shape_summary(xy, quads, rings=None):
+    """The M13-M15 numbers in one dict (rounded), for metrics and comparison scripts. rings = the elements with the wall stops in their sides (conform)."""
+    k = [d for _, d in line_kinks(xy, rings or quads)]
     sk = edge_skew(xy, quads)
     return {
         "kink_max_deg": round(max(k), 1) if k else 0.0,

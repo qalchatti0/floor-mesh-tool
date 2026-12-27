@@ -40,9 +40,12 @@ def off_square(deg, side=200.0):
     return [(0.0, 0.0), (side, 0.0), (side + s, c), (s, c)]
 
 
-def test_up_to_30_deg_off_square_costs_nothing_and_past_45_it_jumps():
+def test_a_near_rectangle_costs_nothing_one_element_at_30_deg_off_square_and_past_45_it_jumps():
+    """Changed 12-24 (session 12): the price began with a jump from 0 to 1 at 30 deg, so 29 deg was as good as square and the tower floors had 60 % near rectangles
+    against 70 % in the hand meshes. Now it rises evenly from 15 deg (a near rectangle) to 1 at 30 deg. From 30 deg on it is what it was."""
     price = sm.corner_price
-    assert sm.bay_price(off_square(0)) == sm.bay_price(off_square(15)) == price(0) == price(30) == 0
+    assert sm.bay_price(off_square(0)) == price(0) == price(15) == 0 and sm.bay_price(off_square(15)) == pytest.approx(0, abs=1e-6)
+    assert price(22.5) == pytest.approx(0.5) and price(30) == pytest.approx(1)
     assert price(30.01) == pytest.approx(1, abs=0.01) and price(45) == pytest.approx(3) and price(45.05) == pytest.approx(3, abs=0.01)
     assert 1 < price(37.5) < 3
     assert price(45.06) - price(45.05) >= 3
@@ -127,6 +130,16 @@ def test_a_leaning_line_is_a_broken_rule_only_for_the_shape_judge_and_is_priced_
     assert [k for k, _, _ in tune.hard_items(bad, shape=True)] == ["leaning"] and tune.hard_checks(bad, Params()) == tune.hard_checks(m, Params())
     assert tune._shape_score(bad) - tune._shape_score(m) == pytest.approx(2 * tune.LEAN_COST) and tune.LEAN_COST > 0
     assert tune._broken_cost(bad, Params()) == tune._broken_cost(m, Params())
+
+
+def test_a_leaning_line_weighs_more_than_a_split_bay_in_the_final_pick():
+    """L02, 2026-12-24: the mesh with the line he had turned down (44 deg from a column to the corner of the notch) won over the clean one again."""
+    xy, quads, _ = grid([0, 300, 600], [0, 300, 600])
+    m = measure_mesh(xy, quads, SLAB, [], [], Params(), [], area_domain=SLAB)["metrics"]
+    m = {**m, "split_bays": 2}
+    leans, clean = {**m, "leaning_lines": 1}, {**m, "split_bays": 3, "element_count": m["element_count"] + 4}
+    assert tune.finalist_rank(clean, Params()) < tune.finalist_rank(leans, Params())
+    assert tune.best_first([leans, clean], Params())[0] == 1
 
 
 def test_the_judge_of_the_final_passes_refuses_a_move_that_makes_a_leaning_line():
@@ -217,8 +230,8 @@ def test_the_openings_are_cut_only_into_the_meshes_asked_for(monkeypatch):
     monkeypatch.setattr(tune, "_do_many", fake)
     solids = [{"id": k, "plain": ({}, [])} for k in range(6)]
     got = tune.cut_openings({}, Params(), solids, best=[1, 4])
-    assert [j[3]["id"] for j in jobs] == [1] * 4 + [4] * 4 + [1, 4] and {g[1] for g in got} == {1, 4}
-    assert [j[2].spokes for j in jobs] == [False] * 8 + [True] * 2          # each mesh once more, the loose way around a small opening
+    assert [j[3]["id"] for j in jobs] == [1] * 3 + [4] * 3 + [1, 4] and {g[1] for g in got} == {1, 4}
+    assert [j[2].spokes for j in jobs] == [False] * 6 + [True] * 2          # each mesh once more, the loose way around a small opening
 
 
 # ---- the free nodes are evened out (app/reshape.py)

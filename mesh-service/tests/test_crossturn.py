@@ -99,8 +99,11 @@ def crossed(cols, segs=()):
     return quads, crossturn.run(xy, quads, hold, list(segs), p, judge, judge(xy, quads), post._no_worse, ol._Outline(dom))
 
 
-def test_two_lines_needed_on_one_side_only_become_one():
+def test_two_lines_needed_on_one_side_only_become_one(monkeypatch):
+    """With five elements allowed at a node; with four (owner 12-26) both lines stay."""
     cols = [(250.0, 500.0), (500.0, 250.0), (500.0, 500.0)]
+    assert sm.crowded_nodes(crossed(cols)[1][1]) == 0
+    monkeypatch.setattr(sm, "MAX_AT_NODE", 5)
     old, (xy, quads, st, n, saved, ids) = crossed(cols)
     assert n >= 1 and saved >= 1 and len(quads) == len(old) - saved and st["count"] == 0
     assert all(at(xy, quads, *c, tol=0.01) for c in cols) and st["m"]["hanging_nodes"] == 0 and st["m"]["overlapping_elements"] == 0
@@ -126,14 +129,16 @@ def test_a_bent_line_is_straightened_and_the_column_stays():
 
 
 # ---- a line from a corner that points into the slab
-def test_a_line_that_starts_at_an_opening_corner_can_turn():
-    """Only the corner (300, 250) of the opening needs the line y = 250."""
+def test_a_line_that_starts_at_an_opening_corner_can_turn(monkeypatch):
+    """Only the corner (300, 250) of the opening needs the line y = 250. Ending it inside the slab makes a node with five elements: refused, unless five are allowed."""
     xs, ys = [0, 300, 500, 700, 900, 1100, 1300, 1500, 1700], [0, 250, 450, 700]
     xy, quads, n = grid(xs, ys)
     quads = quads[1:]          # no slab in the first bay
     dom = rect(1700, 700).difference(Polygon([(0, 0), (300, 0), (300, 250), (0, 250)]))
     p, judge, _, _ = setup(dom)
     hold = list(ol._Outline(dom).corners)
+    assert sm.crowded_nodes(lineturn.run(xy, quads, hold, [], p, judge, judge(xy, quads), post._no_worse)[1]) == 0
+    monkeypatch.setattr(sm, "MAX_AT_NODE", 5)
     xy, out, st, turns, saved, _ = lineturn.run(xy, quads, hold, [], p, judge, judge(xy, quads), post._no_worse)
     assert turns >= 1 and saved >= 1 and st["count"] == 0 and at(xy, out, 300, 250, 0.01)
 
@@ -249,7 +254,7 @@ def plan(fl):
 
 
 def test_l05_t3_is_as_coarse_as_the_hand_mesh():
-    r = mesh_floor(plan("l05_t3"), Params(target_size=450.0, snap_tol=168.8, conflict_aware=True, chains_first=True))
+    r = mesh_floor(plan("l05_t3"), Params(target_size=450.0, snap_tol=168.8, conflict_aware=True, chains_first=True, edge_tol=12.0))          # the app's edge tolerance (owner 12-26); without it four at a node leave a thin row, 48 elements
     m = r["metrics"]
     assert m["element_count"] <= 47 and m["split_bays"] <= 6          # by hand: 47 elements, 6 split bays
     assert m["columns_on_node"] == m["columns_total"] and m["segments_fully_on_edges"] == m["segments_total"]

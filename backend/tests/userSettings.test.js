@@ -43,3 +43,48 @@ describe('user settings (step 8)', () => {
     }
   })
 })
+
+describe('slab edge tolerance and left-out slab parts', () => {
+  const url = () => `/api/floors/${f1}/mesh-runs`
+
+  test('they reach the engine and come back with the run, even when the engine does not echo them', async () => {
+    const r = await owner.post(url()).send({ params: { edge_tol: 0, exclude_slab_uids: ['S9', 7] } })
+    expect(r.status).toBe(201)
+    expect(fake.meshCalls.at(-1)).toMatchObject({ edge_tol: 0, exclude_slab_uids: ['S9', '7'] })
+    const shown = (await owner.get(`/api/mesh-runs/${r.body.run.id}`)).body.run
+    expect(shown.params).toMatchObject({ edge_tol: 0, exclude_slab_uids: ['S9', '7'] })
+  })
+
+  test('edge_tol accepts 0 to 120 only; left out it is not sent', async () => {
+    expect((await owner.post(url()).send({ params: { edge_tol: 120 } })).status).toBe(201)
+    for (const bad of [-1, 121, 'x']) {
+      const r = await owner.post(url()).send({ params: { edge_tol: bad } })
+      expect(r.status).toBe(400)
+      expect(r.body.error).toMatch(/Slab edge tolerance must be between 0 and 120 in/)
+    }
+    await owner.post(url()).send({ params: { edge_tol: '' } })
+    expect(fake.meshCalls.at(-1)).not.toHaveProperty('edge_tol')
+  })
+
+  test('a copy to another level passes them on, with the parts and columns of that level in the same place', async () => {
+    const projectId = (await owner.post('/api/projects').send({ name: 'B' })).body.project.id
+    // two slabs per level, side by side; the second is left out. Uids differ from level to level.
+    const level = (label, tag) => {
+      const f = floorJson(label)
+      const more = [[1200, 0], [1500, 0], [1500, 800], [1200, 800]].map(([x, y], k) => ({ uid: `${tag}q${k}`, label: `q${k}`, x, y, z: 0 }))
+      f.points.push(...more)
+      f.shells.push({ ...f.shells[0], uid: `${tag}S2`, vertices: more.map((p) => p.uid) })
+      f.plan_columns[0].uid = `${tag}C1`
+      return f
+    }
+    const add = (f) => withTransaction(db, (c) => insertFloor(c, projectId, f, 0))
+    const a = await add(level('P02', 'a'))
+    const b = await add(level('P03', 'b'))
+    const run = (await owner.post(`/api/floors/${a}/mesh-runs`)
+      .send({ params: { edge_tol: 6, exclude_slab_uids: ['aS2'], exclude_column_uids: ['aC1'] } })).body.run
+    const r = await owner.post(`/api/floors/${b}/runs/map`).send({ source_run_id: run.id })
+    expect(r.status).toBe(201)
+    expect(fake.mapCalls.at(-1).params).toMatchObject({ edge_tol: 6, exclude_slab_uids: ['aS2', 'bS2'], exclude_column_uids: ['aC1', 'bC1'] })
+    expect(r.body.run.params).toMatchObject({ edge_tol: 6, exclude_slab_uids: ['bS2'], exclude_column_uids: ['bC1'] })
+  })
+})

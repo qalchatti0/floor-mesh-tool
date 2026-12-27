@@ -56,11 +56,11 @@ def test_the_opening_is_open_and_the_rest_is_covered(one_hole):
     assert abs(sum(q.area for q in cells(one_hole)) - (1800 * 1500 - h.area)) < 1.0
 
 
-def test_an_opening_costs_a_few_elements_at_its_place_not_lines_over_the_floor(solid, one_hole):
-    assert len(one_hole["elements"]) - len(solid["elements"]) <= 8
-    near = Polygon([(300, 300), (1200, 300), (1200, 1200), (300, 1200)])
-    far = lambda r: sorted(tuple(round(v) for v in q.centroid.coords[0]) for q in cells(r) if not q.intersects(near.buffer(-1)))
-    assert far(one_hole) == far(solid)
+def test_an_opening_costs_its_own_two_lines_each_way_and_nothing_else(solid, one_hole):
+    """Until 12-26 the lines ended around the bay (33 elements), with five elements at the columns beside it. At most four may share a node (owner 12-26), so a line through a
+    side of the opening goes on to the slab edge: one more line for each of its four sides."""
+    assert len(solid["elements"]) == 6 * 5 and len(one_hole["elements"]) == 8 * 7 - 1 and one_hole["metrics"]["crowded_nodes"] == 0
+    assert all(abs(q.area - q.envelope.area) < 1.0 for q in cells(one_hole))
 
 
 def test_every_column_keeps_its_node(one_hole):

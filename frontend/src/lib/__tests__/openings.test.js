@@ -37,8 +37,8 @@ describe('a click on the plan', () => {
 })
 
 describe('opening_snap', () => {
-  it('is off by default, ranges 0 to 60 and is sent as a number', () => {
-    expect(DEFAULT_PARAMS.opening_snap).toBe(0)
+  it('is 60 in by default, ranges 0 to 60 and is sent as a number', () => {
+    expect(DEFAULT_PARAMS.opening_snap).toBe(60)          // owner 12-26
     expect([-1, 0, 60, 61].map((v) => inRange(v, 'opening_snap'))).toEqual([false, true, true, false])
     expect(runParams({ ...DEFAULT_PARAMS, opening_snap: '24' }, []).opening_snap).toBe(24)
     expect(runParams({ ...DEFAULT_PARAMS, opening_snap: '' }, []).opening_snap).toBe(0)

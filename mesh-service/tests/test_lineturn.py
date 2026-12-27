@@ -20,8 +20,12 @@ def turned(cols, segs=(), xs=(0, 200, 400, 600, 800, 1000, 1200, 1400), ys=(0, 2
     return quads, judge, lineturn.run(xy, quads, hold, list(segs), p, judge, judge(xy, quads), post._no_worse)
 
 
-def test_a_line_stops_at_the_last_column_that_needs_it():
+def test_a_line_stops_at_the_last_column_that_needs_it(monkeypatch):
+    """With five elements allowed at a node; with four (owner 12-26) it runs on to the slab edge."""
+    from app import shape_metrics as sm
     cols = [(200.0, 250.0)]
+    assert sm.crowded_nodes(turned(cols)[2][1]) == 0
+    monkeypatch.setattr(sm, "MAX_AT_NODE", 5)
     old, _, (xy, quads, st, turns, saved, at) = turned(cols)
     assert turns >= 1 and saved >= 2 and len(quads) == len(old) - saved
     assert st["count"] == 0 and st["m"]["columns_on_node"] == 1 and st["m"]["hanging_nodes"] == 0

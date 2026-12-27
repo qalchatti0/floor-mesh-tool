@@ -79,6 +79,8 @@ class MeshParams(BaseModel):
     exclude_sections: list[str] = []
     exclude_column_sections: list[str] = ["DriftRecorder"]
     exclude_column_uids: list[str] = []
+    exclude_slab_uids: list[str] = []                 # single slab parts left out of the mesh
+    edge_tol: float = Field(12.0, ge=0, le=120)       # in: how far the mesh edge may stop short of the slab edge or pass it
     opening_growth: float = Field(0.0, ge=0, le=20)   # grid-bend-1.6: % an opening side may move outward
     opening_snap: float = Field(0.0, ge=0, le=60)     # in: opening sides move out to a column / wall line this close
     # step 8: user settings (names and units as engine.Params)

@@ -137,8 +137,8 @@ def test_the_warning_of_failed_cuts_stays_when_separate_slabs_are_joined(monkeyp
             raise ValueError("twisted")
         return real(floor_, p, r, grid, flip, once)
     monkeypatch.setattr(cutin, "finish", some_fail)
-    cols = [(x + d, y) for d in (0, 901) for x in (200, 700) for y in (200, 700)]
-    r = tune.auto_tune(floor([rect(0, 0, 900, 900), rect(901, 0, 1800, 900)], cols, ops=[(400, 400, 550, 550)]), Params(), **SMALL)
+    cols = [(x + d, y) for d in (0, 950) for x in (200, 700) for y in (200, 700)]
+    r = tune.auto_tune(floor([rect(0, 0, 900, 900), rect(950, 0, 1850, 900)], cols, ops=[(400, 400, 550, 550)]), Params(), **SMALL)
     assert r["status"] == "SUCCEEDED" and failed and len(r["slabs"]) == 2
     assert any(w["uid"] == "cutting" and "failed" in w["reason"] for w in r["validation_warnings"])
 
@@ -190,15 +190,20 @@ def test_a_bay_that_becomes_one_element_counts_three_elements_with_spokes():
         assert lineturn.worth(1, xy, one, xy, two, cols, spokes) - lineturn.worth(1, xy, one, xy, two) == pytest.approx(each * whole)
 
 
-def test_a_small_opening_in_a_bay_ends_with_33_elements_and_no_split_bay():
-    """One of the column bays' lanes went first and left 40 elements and up to 5 split bays."""
+def test_a_small_opening_in_a_bay_comes_out_the_same_whichever_way_it_is_cut(monkeypatch):
+    """One of the column bays' lanes went first and left 40 elements and up to 5 split bays. With four elements at a node at most (owner 12-26) the lines go through to the
+    slab edge, 55 elements; with five allowed, as before, every way still ends with 33 and no split bay."""
+    from app import shape_metrics
     f = with_holes(hole(690, 690, 810, 810))
     solid = mesh_floor(cutin.solid_floor(f), replace(P, keep_target=True))
-    got = {}
-    for grid_ in (False, True):
-        for flip in (False, True):
-            m = cutin.finish(f, replace(P, spokes=True), solid, grid_, flip)["metrics"]
-            got[grid_, flip] = m["element_count"], m["split_bays"]
-    assert got == {w: (33, 0) for w in got}
-    m = mesh_floor(f, P)["metrics"]          # and the pick takes it
-    assert (m["element_count"], m["split_bays"]) == (33, 0)
+    monkeypatch.setenv("MESH_TUNE_WORKERS", "1")
+    for most, want in ((4, (55, 9)), (5, (33, 0))):
+        monkeypatch.setattr(shape_metrics, "MAX_AT_NODE", most)
+        got = {}
+        for grid_ in (False, True):
+            for flip in (False, True):
+                m = cutin.finish(f, replace(P, spokes=True), solid, grid_, flip)["metrics"]
+                got[grid_, flip] = m["element_count"], m["split_bays"]
+        assert got == {w: want for w in got}
+        m = mesh_floor(f, P)["metrics"]          # and the pick takes it
+        assert (m["element_count"], m["split_bays"]) == want

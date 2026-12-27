@@ -9,11 +9,14 @@ holes applies: no element over them, their corners stay corners.
 
 opening_snap (in, user setting, 0 = off): a straight side of a hole moves OUTWARD to the nearest column, wall or beam line within this distance,
 the way the hand meshes draw them. The hole gets larger, never smaller, and never covers a column, a wall or a beam. No column or wall moves.
+
+A room of a core that is a shaft (two or more openings take most of it) is open from wall to wall: the slab strips between its openings are left out
+(owner 12-26, as in his hand meshes). See whole_shafts.
 """
 from __future__ import annotations
 
-from shapely.geometry import Polygon, box
-from shapely.ops import unary_union
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import polygonize, unary_union
 
 
 SQUARE = 0.65         # with opening_snap on, an outline that fills this share of its rectangle is drawn as the rectangle
@@ -105,6 +108,51 @@ def snap_out(poly, reach, cols, segs):
     return start, [0.0] if start is not poly and start.area > poly.area + 1.0 else []
 
 
+SHAFT_OPEN = 0.4       # share of a core room that its openings take when the room is a shaft; a stair hole in a large core room takes 0.15 to 0.2, a shaft 0.5 and more
+
+
+def whole_shafts(solid, ops, cols, segs):
+    """Slab between two openings of one core room is left out: every opening of that room becomes the opening of the whole room. A hole between
+    slab objects counts as one (with opening_snap on, else it stays as drawn). A core room has walls along at least half of its sides. A strip stays when a
+    column or a piece of wall or beam would stand in the opening without it. Returns (openings, report)."""
+    from .post import CORE_SHARE
+    lines = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
+    lines = [q for q in lines if q.length > 0]
+    if len(ops) < 2 or not lines:
+        return ops, []
+    walls = unary_union([q.buffer(1.0) for g in segs if g.get("kind") == "WALL" for q in [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])])] if q.length > 0])
+
+    def loses(hole, whole):
+        """Does a column, wall or beam that had slab beside it stand inside the opening now?"""
+        was, now = hole.buffer(-0.5), whole.buffer(-0.5)
+        return any(now.contains(q) and not was.contains(q) for q in (Point(c["x"], c["y"]) for c in cols)) \
+            or any(q.intersection(now).length - q.intersection(was).length > 1.0 for q in lines)
+
+    def joined(hole, strips):
+        return unary_union([hole, *strips]).buffer(0.01, join_style=2).buffer(-0.01, join_style=2)
+    ops, report = list(ops), []
+    for room in sorted(polygonize(unary_union(lines)), key=lambda q: q.bounds):
+        mine = [i for i in range(len(ops)) if ops[i].intersection(room).area > 0.5 * ops[i].area]
+        if len(mine) < 2 or room.area >= CORE_SHARE * solid.area or room.exterior.intersection(walls).length < 0.5 * room.exterior.length:
+            continue
+        hole = unary_union([ops[i] for i in mine])
+        if hole.intersection(room).area < SHAFT_OPEN * room.area:
+            continue
+        rest = room.intersection(solid).difference(unary_union(ops))
+        strips = [q for q in getattr(rest, "geoms", [rest]) if q.geom_type == "Polygon" and q.area > 1.0 and sum(ops[i].distance(q) <= 0.5 for i in mine) >= 2
+                  and not loses(hole, joined(hole, [q]))]
+        whole = joined(hole, strips) if strips else hole
+        if not strips or whole.geom_type != "Polygon" or any(Polygon(r).intersection(solid).area > 1.0 for r in whole.interiors):          # slab with openings all around it stays
+            continue
+        whole = Polygon(whole.exterior)          # a gap between two slab parts of the strip goes with it
+        if not loses(hole, whole):
+            whole = Polygon([(round(x, 4), round(y, 4)) for x, y in whole.exterior.coords])
+            for i in mine:
+                ops[i] = whole
+            report.append({"at": [round(v, 1) for v in room.bounds], "moved_in": [], "shaft": round(sum(q.area for q in strips) / 144.0)})
+    return ops, report
+
+
 def pieces(polys, floor, p=None, cols=(), segs=(), holes=True):
     """(solid slab, the openings to take out of it one by one, report of what opening_snap changed). An opening marked as_is keeps its outline (engine.slab_parts
     hands every slab the outlines of the whole floor). holes=False: the holes between slab objects are left out."""
@@ -125,6 +173,9 @@ def pieces(polys, floor, p=None, cols=(), segs=(), holes=True):
             if moved:
                 report.append({"at": [round(v, 1) for v in q.bounds], "moved_in": moved})
         ops = out
+    if p is not None:
+        ops, shafts = whole_shafts(solid, ops, cols, segs)
+        report += shafts
     return solid, ops, report
 
 

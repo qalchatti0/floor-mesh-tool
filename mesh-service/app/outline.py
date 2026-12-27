@@ -85,6 +85,20 @@ def _shape_ok(new, old=None):
     return True
 
 
+SETTLED = {}         # what crossturn._settle and reshape._fine found: the passes come back to the same place of a mesh again and again (see known)
+MOST_SETTLED = 20000
+
+
+def known(key, find):
+    """find(), or what it gave for the same key before. The key holds everything the answer depends on, so the mesh is the same with and without this."""
+    got = SETTLED.get(key)
+    if got is None:
+        if len(SETTLED) >= MOST_SETTLED:
+            SETTLED.clear()
+        got = SETTLED[key] = find()
+    return got
+
+
 class _Outline:
     def __init__(self, domain, keep_out=None):
         self.domain = domain
@@ -107,6 +121,7 @@ class _Outline:
                     if abs((t + 180.0) % 360.0 - 180.0) >= CORNER_TURN:
                         self.corners.append(p)
         self._tracks = {}
+        self.key = domain.wkb, self.holes.wkb if keep_out is not None and self.holes is not None else None          # what every answer of track depends on
 
     def track(self, at, reach=700.0):
         """The slab edge under a node as a way to slide on: a function (x, y) -> the nearest point of that edge. None when the node stands on no edge or on
@@ -132,6 +147,7 @@ class _Outline:
                     if best is None or d < best:
                         best, to = d, q
                 return to
+            slide.key = self.key, at
         self._tracks[at] = slide
         return slide
 

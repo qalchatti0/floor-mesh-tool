@@ -22,6 +22,7 @@ No fuzzy matching: if the layouts differ by more than 0.5 in anywhere, or the co
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
@@ -314,7 +315,12 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
          gives a REJECTED result with the reason, like mesh_floor does.
     """
     p = params or Params()
+    from .slab import partners, prepare
+    source, p = p, replace(p, exclude_slab_uids=partners(floor_a, floor_b, p.exclude_slab_uids))          # single slab parts by their place: names differ from level to level
+    (floor_a, _), (floor_b, slab_notes) = prepare(floor_a, source), prepare(floor_b, p)          # slab left out, edge tolerance: as when the source was meshed
     layout_info = {"source_story": floor_a.get("story_label"), "layout": None}
+    if not floor_a["shells"] or not floor_b["shells"]:
+        return _rejected("every slab object of this floor is left out", layout_info)
     m = _match(floor_a, floor_b)
     layout = {"same": not m["differences"], "differences": m["differences"], "notes": m["notes"], "max_shift_in": round(m["max_shift_in"], 4)}
     layout_info["layout"] = layout
@@ -368,11 +374,11 @@ def map_mesh(mesh_a, floor_a, floor_b, params=None):
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
                    "opening_growth": p.opening_growth, "opening_snap": p.opening_snap, "mesh_core_slab": p.mesh_core_slab,
-                   "edge_max_side": p.edge_max_side, "min_strip": p.min_strip},
+                   "edge_max_side": p.edge_max_side, "min_strip": p.min_strip, "exclude_slab_uids": p.exclude_slab_uids, "edge_tol": p.edge_tol},
         "nodes": ms_b["nodes"],
         "elements": elements,
         "metrics": ms_b["metrics"],
-        "validation_warnings": warnings,
+        "validation_warnings": [*slab_notes, *warnings],
         "openings": opened,
         "mapping": mapping,
     }

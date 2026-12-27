@@ -156,7 +156,10 @@ class Params:
     min_node_spacing: float = 6.0  # M3 / P3D H5 - no two mesh nodes closer than this (in)
     smooth: bool = True            # local repair: quality smoothing of free nodes + retry of lost features
     line_edits: list = field(default_factory=list)   # [{axis:'X'|'Y', coordinate, edit_type:'ADD'|'REMOVE'}]
-    exclude_sections: list = field(default_factory=list)
+    exclude_sections: list = field(default_factory=list)          # slab types that are not meshed ...
+    exclude_slab_uids: list = field(default_factory=list)         # ... and single slab objects (app/slab.py)
+    # edge_tol (in): how far the mesh edge may stop short of the slab edge or go past it to reach a column or wall line (app/slab.py). None = the slab as modelled.
+    edge_tol: float | None = None
     # frames that are not real columns (recorder elements) - never mesh constraints
     exclude_column_sections: list = field(default_factory=lambda: ["DriftRecorder"])
     # columns the user switched off in the review screen, by ETABS unique name
@@ -238,6 +241,9 @@ class Params:
     # spokes: around an opening shorter than shape_metrics.BIG_HOLE the sides may lean from its corners to the columns of the bay, and a bay that becomes one element counts
     # less in the order of the moves (lineturn.WHOLE_BAY). Best for a small opening in the middle of a bay, worse on most real floors: tune.cut_openings tries it too. NOT in the API.
     spokes: bool = False
+    # wall_stops (owner 12-24, as in the hand meshes): a mesh line may stop at a wall, with the end of the wall or a node on it standing on the side of the element
+    # across the line of the wall (app/wallstop.py). Part of the last look at the shapes, so it needs line_turns.
+    wall_stops: bool = True
     # min_strip: a strip narrower than this (in) is a thin strip (R14 candidates; the widen pass widens it). User setting.
     min_strip: float = 200.0
     # final passes on the finished mesh (app/post.py). mesh_core_slab: False removes the slab inside cores that hold no
@@ -1507,6 +1513,10 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     """One floor -> one mesh. With Params.line_merge (default) the R14 thin-bay merge runs first (see _merge_lines);
     line_merge=False is one plain build. Same floor and params give the same answer (result["line_merge"]["seconds"] aside)."""
     p = params or Params()
+    from .slab import prepared
+    ready = prepared(floor, p, lambda f, q: mesh_floor(f, q))
+    if ready is not None:
+        return ready
     if p.split_slabs:
         parts = slab_parts(floor, p)
         if len(parts) > 1:
@@ -1931,7 +1941,7 @@ def _mesh_once(floor: dict, params: Params) -> dict:
     cols = sorted((c for c in floor.get("plan_columns", [])
                    if c.get("section") not in p.exclude_column_sections
                    and str(c["uid"]) not in {str(u) for u in p.exclude_column_uids}),
-                  key=column_key)
+                  key=column_key if p.outline_corners else lambda c: str(c["uid"]))          # the 1.5 mesh took them by name
     segs = sorted(floor.get("plan_segments", []), key=segment_key)
     from .cutin import moved_note
     from .openings import slab_domain
@@ -2570,7 +2580,12 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
             warnings.append({"kind": "ELEMENT", "uid": f"edge {a_},{b_}", "reason": "zero-length element edge",
                              "x": round(na["x"], 1), "y": round(na["y"], 1)})
     # a node in the middle of an element side it does not belong to (the two elements are not connected there)
-    hanging = _hanging_nodes(nodes_out, [k for k, v in edges.items() if v == 1])
+    hanging, rings, stops = _hanging_nodes(nodes_out, [k for k, v in edges.items() if v == 1]), quads, []
+    if hanging and p.wall_stops and p.line_turns:           # but a mesh line may stop at a wall: there the elements are joined through the wall
+        rings, stops = sm.conform(xy, quads, hanging, segs)
+        if stops:
+            edges = collections.Counter(tuple(sorted((r[k - 1], r[k]))) for r in rings for k in range(len(r)))
+            hanging = [h for h in hanging if h not in stops]
     for u, (a_, b_) in hanging:
         nd = nodes_out[u - 1]
         warnings.append({"kind": "NODE", "uid": f"node {u}", "reason": f"hanging node: it lies on the side {a_}-{b_} of an element it does not belong to",
@@ -2579,7 +2594,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     side_interior = 0.0
     side_edge = 0.0
     over_int = over_edge = 0       # elements over the side limits (the hard check counts elements, so a repair that fixes some is seen)
-    for ids, pe in zip(quads, per_element):
+    for ids, pe in zip(rings, per_element):
         on_boundary = any(edges[tuple(sorted((ids[m], ids[(m + 1) % len(ids)])))] == 1 for m in range(len(ids)))
         pe["boundary"] = on_boundary
         if on_boundary:
@@ -2611,9 +2626,11 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "close_node_pairs": len(close_pairs),
         "zero_length_edges": zero_edges,
         "hanging_nodes": len(hanging),
+        "crowded_nodes": sm.crowded_nodes(quads),
+        "wall_stops": len(stops),
         "max_aspect": round(max_ratio_all, 3),
-        **(sm.shape_summary(xy_out, quads_out) if pairs else {}),
-        **sm.all_node_summary(xy_out, quads_out, not pairs),
+        **(sm.shape_summary(xy_out, quads_out, rings) if pairs else {}),
+        **sm.all_node_summary(xy_out, rings, not pairs),
         "leaning_lines": len(sm.leaning_lines(xy_out, edges, cols, of_slab["corners"])),
         "leaning_at_openings": len(sm.leaning_lines(xy_out, edges, cols, of_slab["small"])) if of_slab["small"] else 0,
         "elements_aspect_over_15": sum(1 for pe in per_element if pe["aspect"] > MAX_ASPECT),
@@ -3008,7 +3025,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
-                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap},
+                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap, "exclude_slab_uids": p.exclude_slab_uids, "edge_tol": p.edge_tol},
         "grid": {"x_lines": [round(v, 4) for v in xs], "y_lines": [round(v, 4) for v in ys]},
         "nodes": ms["nodes"],
         "elements": elements,
