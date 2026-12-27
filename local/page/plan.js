@@ -5,6 +5,22 @@ function slabsLeftOut(floor){
   const s = MT.project.settings;
   return new Set([...s.exclude_slab_sections, ...floor.shells.map(x => x.section).filter(n => isDummy(n) && !s.mesh_dummy_sections.includes(n))]);
 }
+/* what is left out: the mesh on the plan says what its run left out (also after a reload), a floor without a mesh what the next run will */
+function leftNow(floor){
+  const p = MT.doc && MT.doc.mesh && MT.run && MT.run.params;
+  return p ? {sections:new Set(p.exclude_sections || []), uids:new Set((p.exclude_slab_uids || []).map(String)), tol:p.slab_edge_tol != null ? p.slab_edge_tol : p.edge_tol || 0}
+    : {sections:slabsLeftOut(floor), uids:MT.doc ? MT.doc.floor.out.slab : new Set(), tol:MT.project.settings.slab_edge_tol};
+}
+/* does this column stand only on left-out slab? (service.on_left_out is the rule: the edge may still go out to one this near) */
+function onLeftOut(floor, left = leftNow(floor)){
+  const pts = {}; floor.points.forEach(q => pts[q.uid] = [+q.x, +q.y]);
+  const gone = [], kept = [];
+  floor.shells.forEach(s => { const r = (s.vertices || s.corners || []).map(u => pts[u]).filter(Boolean); if(r.length > 2) (left.sections.has(s.section) || left.uids.has(String(s.uid)) ? gone : kept).push(r); });
+  if(!gone.length) return () => false;
+  const near = left.tol ? Math.max(1, left.tol, 24) : 1;                  /* 24 = slab.REACH */
+  const dist = (r, p) => MeshDoc.G.inside(p, r) ? 0 : Math.min(...r.map((a, i) => MeshDoc.G.segD(p, a, r[(i + 1) % r.length]).d));
+  return c => { const p = [+c.x, +c.y]; return gone.some(r => dist(r, p) <= 1) && !kept.some(r => dist(r, p) <= near); };
+}
 /* is this column only on a dummy slab that is not meshed? (service.columns_on_dummy_only is the rule; this draws it) */
 function dummyOnly(floor){
   const off = slabsLeftOut(floor), pts = {}; floor.points.forEach(q => pts[q.uid] = [q.x, q.y]);

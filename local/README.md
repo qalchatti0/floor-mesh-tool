@@ -46,6 +46,12 @@ The first edit makes a version of its own; a run is never written over. Every ed
 numbered, 0.4 s after the last one (`drawn/` in the project), and the undo steps are in the project file. Python measures
 the finished elements when things are quiet.
 
+Mesh Settings: the slab edge tolerance (default 12 in, typed units work) and "Lines may stop at a wall" (on). Slab Types: a tick
+= meshed; under a type with several parts each part has a tick of its own (leaving one out is an edit of the floor: Ctrl+Z takes it
+back). Slab left out is white and dashed; a mesh on the plan shades what its own run left out. Columns that stand only on left-out
+slab are not used, not counted and not asked about; the run report names the columns and walls that went with the slab and the
+columns beside it that the mesh did not reach.
+
 A Dummy slab is not meshed and not drawn unless ticked in (Panel, Slab Types). Columns that stand only on such a slab are
 left out too, and the run lists them in its warnings.
 

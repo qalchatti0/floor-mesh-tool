@@ -31,13 +31,17 @@ function reportBody(){
   if(p.columns) rows.push(['Columns', p.columns.source === 'P3D' ? 'P3D model: ' + p.columns.source_filename : 'Gravity model']);
   if(p.openings) rows.push(['Openings', `${p.openings.uids.length} cut${p.openings.not_cut.length ? ', solid: ' + p.openings.not_cut.join(', ') : ''}`]);
   if(p.run_seconds != null) rows.push(['Time', clock(p.run_seconds)]);
-  rows.push(['Settings', `h ${p.target_size} in · s ${p.snap_tol} in · wall ${p.wall_snap_tol} in`]);
+  const tol = p.slab_edge_tol != null ? p.slab_edge_tol : p.edge_tol;
+  rows.push(['Settings', `h ${p.target_size} in · s ${p.snap_tol} in · wall ${p.wall_snap_tol} in` + (tol != null ? ` · edge tolerance ${tol} in` : '') + ` · lines stop on walls: ${p.wall_stops === false ? 'no' : 'yes'}`]);
+  const lo = p.left_out || {};
+  [['columns', 'Columns gone with left-out slab'], ['walls', 'Walls gone with left-out slab'], ['not_reached', 'Columns near left-out slab, not reached']]
+    .forEach(([k, n]) => { if(lo[k] && lo[k].length) rows.push([n, lo[k].join(', ')]); });
   if(p.mapping) rows.push(['Copied', `from run #${p.mapping.source_run_id}: ${p.mapping.nodes_moved ?? 0} nodes moved, at most ${(+(p.mapping.max_node_move_in || 0)).toFixed(3)} in`]);
   rows.push(['Engine', r.engine_version + (r.auto_tuned ? ' · auto-tuned' : '')]);
   if(r.tuning) rows.push(['Search', `${r.tuning.trials.length} settings tried, ${r.tuning.passed_all_rules ? 'best one passes every rule' : 'none passed every rule - least-bad shown'}`]);
   h += `<table class="mt-tbl">${rows.map(([a, b]) => `<tr><th>${a}</th><td>${esc(b)}</td></tr>`).join('')}</table>`;
   h += `<div class="mt-btns"><button type="button" class="tk-b" data-act="export">Export ETABS Tables (.xlsx)</button></div><b>${w.length} Warning(s)</b>`;
-  h += `<ul class="mt-list">${w.slice(0, 40).map(x => `<li><b>${esc(x.kind)} ${esc(x.uid)}</b> — ${esc(x.reason)}</li>`).join('')}${w.length > 40 ? `<li>… and ${w.length - 40} more</li>` : ''}</ul>`;
+  h += `<ul class="mt-list">${w.map(x => `<li><b>${esc(x.kind)} ${esc(x.uid)}</b> — ${esc(x.reason)}</li>`).join('')}</ul>`;
   return h;
 }
 const STEP = {target_size:25, snap_tol:10, wall_snap_tol:5, opening_growth:1, opening_snap:5, edge_max_side:25, min_strip:10, slab_edge_tol:1};
@@ -55,7 +59,7 @@ function settingsBody(){
     num('target_size', 'Target element size h', 'in', s.auto_tune) + num('snap_tol', 'Column snap tolerance s', 'in', s.auto_tune) + num('wall_snap_tol', 'Wall snap tolerance', 'in', s.auto_tune) +
     num('opening_growth', 'Opening growth', '%') + num('opening_snap', 'Opening snap to walls', 'in') + num('edge_max_side', 'Longest side on the edge', 'in') + num('min_strip', 'Thin strip below', 'in') +
     num('slab_edge_tol', 'Slab edge tolerance', 'in') +
-    tick('mesh_core_slab', 'Mesh the slab inside cores') +
+    tick('mesh_core_slab', 'Mesh the slab inside cores') + tick('wall_stops', 'Lines may stop at a wall') +
     (MT.project.engine.edge_tol_param ? '' : note('This engine does not take the slab edge tolerance yet: the value is kept, not sent.')) +
     `<h4>Line Edits (${lineEdits().length})</h4><div class="mt-btns">${b('X', 'ADD', 'Add Vertical')}${b('Y', 'ADD', 'Add Horizontal')}${b('X', 'REMOVE', 'Remove Vertical')}${b('Y', 'REMOVE', 'Remove Horizontal')}</div>` +
     note(t ? 'Click the plan to place the line. Esc = stop.' : 'The next run uses the lines.') + (inh.length ? note(`Carried from the shown run: ${inh.length} edit(s).`) : '') +
@@ -65,22 +69,38 @@ function settingsBody(){
     `<button type="button" class="wide${(MT.doc && MT.doc.autoAt() >= 0) ? '' : ' dim'}" data-act="undomesh">Undo Auto Mesh</button>`;
 }
 const slabTypes = () => MT.view ? [...new Set(MT.view.floor.shells.map(x => x.section).filter(Boolean))].sort() : [];
+const sqft = s => { const r = shellRing(s); return r.length > 2 ? Math.abs(MeshDoc.G.area(r)) / 144 : 0; };
+const sf = v => Math.round(v).toLocaleString('en-US') + ' sq ft';
+/* a tick = meshed: the slab type (a setting), and each part of a type that has several (left out = deleted on this floor, undoable) */
 function slabBody(){
   if(!MT.view) return note('No slab yet.');
-  const off = slabsLeftOut(MT.view.floor), list = slabTypes();
-  return list.map(n => `<div class="rw tk"><label><input type="checkbox" data-slab="${esc(n)}"${off.has(n) ? '' : ' checked'}> ${esc(n)}</label></div>`).join('') || note('No slab type on this floor.');
+  const off = slabsLeftOut(MT.view.floor), gone = MT.doc.floor.out.slab;
+  return slabTypes().map(n => { const parts = MT.view.floor.shells.filter(s => s.section === n && shellRing(s).length > 2), on = !off.has(n);
+    return `<div class="rw tk"><label><input type="checkbox" data-slab="${esc(n)}"${on ? ' checked' : ''}> ${esc(n)} <span class="nt">${sf(parts.reduce((t, s) => t + sqft(s), 0))}</span></label></div>` +
+      (parts.length > 1 ? parts.map(s => `<div class="rw tk part" data-part="${esc(s.uid)}"><label><input type="checkbox" data-part-tick="${esc(s.uid)}"${on && !gone.has(String(s.uid)) ? ' checked' : ''}${on ? '' : ' disabled'}> ${esc(s.label || s.uid)} <span class="nt">${sf(sqft(s))}</span></label></div>`).join('') : ''); }).join('') || note('No slab type on this floor.');
+}
+function partTick(uid, on){
+  edit(d => on ? d.commit('Slab part back', () => { d.setOut(Object.assign({}, d.out, {slab:d.out.slab.filter(u => u !== uid)})); return ''; })
+    : d.deleteOut('slab', [uid], 'Slab part left out'));
+}
+/* the row under the pointer outlines its part on the plan */
+function partHover(e){
+  const row = e && e.target.closest('[data-part]'), s = row && MT.view.floor.shells.find(x => String(x.uid) === row.dataset.part);
+  over(s ? DR.poly(shellRing(s), 'ho') : '');
 }
 function columnsBody(){
   const v = MT.view; if(!v) return note('No columns yet.');
   const cl = v.column_list, src = source();
+  const used = (src === 'P3D' && cl && cl.columns ? cl.columns : v.floor.plan_columns), unused = used.filter(onLeftOut(v.floor, {sections:slabsLeftOut(v.floor), uids:MT.doc.floor.out.slab, tol:MT.project.settings.slab_edge_tol})).length;
   let h = `<div class="rw"><label for="mtS_column_source">Columns from</label><select class="col2" data-set="column_source" id="mtS_column_source"><option value="GRAVITY"${src === 'GRAVITY' ? ' selected' : ''}>Gravity model</option><option value="P3D"${src === 'P3D' ? ' selected' : ''}${cl && cl.has_story ? '' : ' disabled'}>P3D list</option></select></div>` +
-    note(`Used: <b>${src === 'P3D' ? 'P3D list' : 'Gravity model'}</b> · ${src === 'P3D' && cl && cl.columns ? cl.columns.length : v.floor.plan_columns.length} column(s)`);
+    note(`Used: <b>${src === 'P3D' ? 'P3D list' : 'Gravity model'}</b> · ${used.length - unused} column(s)${unused ? `, ${unused} more only on left-out slab` : ''}`);
   if(cl){ h += note(`P3D export: ${esc(cl.source_filename)}${cl.has_story ? '' : ' · it has no columns on this level'}`);
     if(cl.compare){ const c = cl.compare; h += note(`Same ${c.same} · moved ${c.moved.length} · only in P3D ${c.added.length} · Gravity left out ${c.left_out.length}`) + `<ul class="mt-list">${c.left_out.map(x => `<li>${esc(x.label || x.uid)}: ${esc(x.reason)}</li>`).join('')}</ul>`; }
     if(cl.rejected && cl.rejected.length) h += `<h4>Not Usable In The P3D List (${cl.rejected.length})</h4><ul class="mt-list">${cl.rejected.map(x => `<li>${esc(x.uid)}: ${esc(x.reason)}</li>`).join('')}</ul>`; }
   else h += note('No P3D export loaded (File, Import).');
   const cols = src === 'P3D' && cl && cl.columns ? cl.columns : v.floor.plan_columns;
-  const sus = cols.filter(c => /driftrecorder|dummy/i.test(c.section || '') || /driftrecorder|dummy/i.test(c.label || ''));
+  const lone = onLeftOut(v.floor, {sections:slabsLeftOut(v.floor), uids:MT.doc.floor.out.slab, tol:MT.project.settings.slab_edge_tol});
+  const sus = cols.filter(c => (/driftrecorder|dummy/i.test(c.section || '') || /driftrecorder|dummy/i.test(c.label || '')) && !lone(c));
   if(sus.length) h += `<h4>Recorder / Dummy Columns (${sus.length}): tick = remove (advised)</h4><ul class="mt-list">${sus.map(c => { const k = `${src}:${c.label || c.uid}:${c.section || ''}`, a = MT.project.settings.column_choices[k];
     return `<li><label><input type="checkbox" data-sus="${esc(k)}"${a ? ' checked' : ''}> ${esc(c.label || c.uid)} · ${esc(c.section || '-')}${a === undefined ? ' <span class="tk-warn">not answered</span>' : ''}</label></li>`; }).join('')}</ul>`;
   return h + issuesBody();
@@ -165,7 +185,7 @@ function panel(){
     h += section('settings', 'Mesh Settings', v ? `tolerance ${s.slab_edge_tol} in` : '', settingsBody) +
       section('slab', 'Slab Types', v ? `${types.filter(n => !off.has(n)).length} of ${types.length} meshed` : '', slabBody) +
       section('openings', 'Openings', v ? `${MT.ticked.length} cut` : '', openingsBody) +
-      section('cols', 'Columns And Walls', v ? `${v.floor.plan_columns.length} columns` : '', columnsBody) +
+      section('cols', 'Columns And Walls', v ? `${v.floor.plan_columns.length - v.floor.plan_columns.filter(onLeftOut(v.floor, {sections:off, uids:MT.doc.floor.out.slab, tol:s.slab_edge_tol})).length} columns` : '', columnsBody) +
       section('vers', 'Meshes Of This Floor', v ? (v.runs.length ? `${v.runs.length} run(s)` : 'none') : '', meshesBody) +
       section('opt', 'Optimize', 'tries several settings', () => note('Not built yet: it will try several settings one after another.'));
   } else {
@@ -193,12 +213,15 @@ function initPanel(){
       await setNumber(d.set, v); }
     else if(d.slab !== undefined){ const key = isDummy(d.slab) ? 'mesh_dummy_sections' : 'exclude_slab_sections', list = new Set(MT.project.settings[key]);
       (isDummy(d.slab) ? t.checked : !t.checked) ? list.add(d.slab) : list.delete(d.slab); await setSetting({[key]:[...list]}); render(); }
+    else if(d.partTick !== undefined) partTick(d.partTick, t.checked);
     else if(d.sus){ await setSetting({column_choices:{[d.sus]:t.checked}}); render(); }
     else if(d.opt) toggleOpening(d.opt);
     else if(d.cmp){ const id = +d.cmp; MT.compareIds = t.checked ? [...MT.compareIds.slice(-1), id] : MT.compareIds.filter(x => x !== id); MT.compare = null;
       if(MT.compareIds.length === 2){ const r = await api('run/compare', {a:MT.compareIds[0], b:MT.compareIds[1]}); if(r) MT.compare = r; } panel(); }
     else if(t.id === 'mtCopyFrom'){ t.blur(); MT.copyFrom = +t.value; MT.layout = null; panel(); }
   });
+  side.addEventListener('mouseover', e => { if(MT.view && !MT.page) partHover(e); });
+  side.addEventListener('mouseleave', () => { if(MT.view) over(''); });
   side.addEventListener('keydown', e => { if(e.key === 'Enter' && e.target.matches('input[type=text]')){ e.stopPropagation(); e.target.blur(); } });
   side.addEventListener('click', async e => {
     if(e.target.matches('input,select,label')) return;

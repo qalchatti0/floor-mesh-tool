@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import uuid
-from shapely.geometry import Point, Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 import accdb
 import build_floors as bf
@@ -18,6 +18,7 @@ import engine_bridge as eng
 import etabs_text as et
 import export_etabs
 import opening_list as ol
+from app.slab import REACH                  # engine_bridge above put mesh-service on the path
 from project import Project, Refused, recovery_info
 
 lock = threading.RLock()               # project files are written by one thread at a time
@@ -25,7 +26,7 @@ lock = threading.RLock()               # project files are written by one thread
 SUSPECT = re.compile(r"driftrecorder|dummy", re.I)
 DEFAULTS = {"auto_tune": True, "column_source": None, "target_size": 400, "snap_tol": 150, "wall_snap_tol": 40,
             "opening_growth": 0, "opening_snap": 0, "mesh_core_slab": True, "edge_max_side": 565, "min_strip": 200,
-            "exclude_slab_sections": [], "mesh_dummy_sections": [], "slab_edge_tol": 12, "column_choices": {},
+            "exclude_slab_sections": [], "mesh_dummy_sections": [], "slab_edge_tol": 12, "wall_stops": True, "column_choices": {},
             "job": "", "title": "", "export_dir": ""}
 ON_SLAB = 1.0                        # in: a column this close to a slab outline stands on it (the engine's edge tolerance)
 LIMITS = {"opening_growth": (0, 20, "percent"), "opening_snap": (0, 60, "inches"), "edge_max_side": (300, 1000, "inches"),
@@ -68,7 +69,7 @@ def set_settings(p: Project, changes: dict) -> dict:
         for k, v in changes.items():
             if k not in DEFAULTS:
                 raise Refused(f"unknown setting: {k}")
-            if k in ("auto_tune", "mesh_core_slab"):
+            if k in ("auto_tune", "mesh_core_slab", "wall_stops"):
                 if not isinstance(v, bool):
                     raise Refused(f"{k} must be true or false")
             elif k == "column_source":
@@ -276,7 +277,10 @@ def check_columns(p: Project, floor_id, source=None) -> dict:
     floor = p.floor(floor_id)
     source = column_source(p, floor, source)
     with_cols, record = choose_columns(p, floor, source)
-    return {"columns": record, "suspects": suspects(with_cols, source, settings(p)["column_choices"])}
+    s = settings(p)
+    gone = {str(c["uid"]) for c in on_left_out(with_cols, slabs_left_out(s, floor), deleted_now(p, floor_id)["slab"], s["slab_edge_tol"])[0]}
+    found = [c for c in suspects(with_cols, source, s["column_choices"]) if str(c["uid"]) not in gone]
+    return {"columns": {**record, "count": record["count"] - len(gone)}, "suspects": found}
 
 
 def choose_openings(p: Project, floor: dict, uids, list_id=None):
@@ -380,6 +384,54 @@ def columns_on_dummy_only(floor: dict, left_out) -> list:
     return [c for c in floor["plan_columns"] if on(gone, c) and not on(kept, c)]
 
 
+def _reach(tol) -> tuple:
+    """(column, wall): how far from the slab that stays the engine may still go out to one (app/slab.py)."""
+    near = max(ON_SLAB, float(tol or 0.0))
+    return (max(near, REACH) if tol else near), near
+
+
+def _slab_shapes(floor: dict, sections, uids) -> tuple:
+    """(the slab that stays, the slab that is left out), each one shape."""
+    from shapely.ops import unary_union
+    pts = {q["uid"]: (float(q["x"]), float(q["y"])) for q in floor["points"]}
+    sections, uids, keep, gone = set(sections), {str(u) for u in uids}, [], []
+    for sh in floor["shells"]:
+        xy = [pts[u] for u in (sh.get("vertices") or sh.get("corners") or []) if u in pts]
+        if len(xy) >= 3:
+            (gone if sh.get("section") in sections or str(sh["uid"]) in uids else keep).append(Polygon(xy).buffer(0))
+    return unary_union(keep), unary_union(gone)
+
+
+def on_left_out(floor: dict, sections, uids, tol) -> tuple:
+    """(columns, walls) that stand only on left-out slab: the run does not use them, so nothing asks about them or counts them."""
+    stays, goes = _slab_shapes(floor, sections, uids)
+    if goes.is_empty:
+        return [], []
+    col, wall = _reach(tol)
+    off = lambda g, near: goes.distance(g) <= ON_SLAB and (stays.is_empty or stays.distance(g) > near)
+    return ([c for c in floor["plan_columns"] if off(Point(c["x"], c["y"]), col)],
+            [g for g in floor["plan_segments"] if g["kind"] == "WALL" and off(LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]), wall)])
+
+
+def left_out_report(floor: dict, params: dict, tol, result: dict, dummy: list) -> dict:
+    """Names, for the run report: {"columns", "walls"} gone with the left-out slab, {"not_reached"} columns beside it that the edge did not go out to."""
+    by = {str(c["uid"]): c for c in floor["plan_columns"]}
+    seg = {str(g["uid"]): g for g in floor["plan_segments"]}
+    stays, _ = _slab_shapes(floor, params.get("exclude_sections") or [], params.get("exclude_slab_uids") or [])
+    out = {"columns": list(dummy), "walls": [], "not_reached": []}
+    for w in result.get("validation_warnings") or []:
+        if not str(w.get("reason", "")).startswith("stands on slab that is left out"):
+            continue
+        uid = str(w["uid"])
+        if w["kind"] == "COLUMN":
+            c = by.get(uid, {})
+            near = bool(c) and not stays.is_empty and stays.distance(Point(c["x"], c["y"])) <= _reach(tol)[0]
+            out["not_reached" if near else "columns"].append(str(c.get("label") or uid))
+        else:
+            out["walls"].append(str(seg.get(uid, {}).get("label") or uid))
+    return out if any(out.values()) else {}
+
+
 def _leave_out(params: dict, floor: dict) -> list:
     """Add the dummy-slab-only columns to the excluded ones; their labels, for the report."""
     gone = columns_on_dummy_only(floor, params["exclude_sections"])
@@ -402,6 +454,7 @@ def request_params(p: Project, req: dict, floor: dict):
     get = lambda k: req[k] if k in req and req[k] not in (None, "") else s[k]
     values = {k: _number(k, get(k)) for k in ("target_size", "snap_tol", "wall_snap_tol", "opening_growth", "opening_snap", "edge_max_side", "min_strip")}
     values["mesh_core_slab"] = bool(get("mesh_core_slab"))
+    values["wall_stops"] = bool(get("wall_stops"))
     values["exclude_sections"] = slabs_left_out(s, floor)
     name = eng.edge_tol_name()
     if name:
@@ -429,7 +482,10 @@ def prepare(p: Project, floor_id, req: dict) -> dict:
     floor, columns = choose_columns(p, stored, source)
     cut = deleted_now(p, floor_id)
     floor = without(floor, cut)
-    found = suspects(floor, source, settings(p)["column_choices"])
+    tol = settings(p)["slab_edge_tol"]
+    gone = {str(c["uid"]) for c in on_left_out(floor, values["exclude_sections"], cut["slab"], tol)[0]}
+    columns = {**columns, "count": columns["count"] - len(gone)}
+    found = [c for c in suspects(floor, source, settings(p)["column_choices"]) if str(c["uid"]) not in gone]
     open_ = [c for c in found if c["remove"] is None]
     if open_:
         raise Refused(f"{len(open_)} column(s) look like recorders or dummies: say which to remove before the run", 409, {"suspects": found})
@@ -439,7 +495,7 @@ def prepare(p: Project, floor_id, req: dict) -> dict:
     dummy = _leave_out(values, floor)
     return {"floor_id": int(floor_id), "columns_on_dummy": dummy, "floor": with_cut_openings(floor, openings, cut), "columns": columns, "openings": record,
             "params": eng.mesh_params(values), "auto": auto, "parent": int(parent) if parent else None,
-            "extra": {**({"slab_edge_tol": settings(p)["slab_edge_tol"]} if eng.edge_tol_name() else {}), **({"deleted": cut} if any(cut.values()) else {})}}
+            "extra": {**({"slab_edge_tol": tol} if eng.edge_tol_name() else {}), "wall_stops": values["wall_stops"], **({"deleted": cut} if any(cut.values()) else {})}}
 
 
 def stored_run(floor: dict, result: dict, params: dict, auto: bool, parent, line_edits) -> dict:
@@ -491,6 +547,9 @@ def mesh_and_store(p: Project, q: dict, job: dict | None = None):
             job["storing"] = True
         params = _record_openings({**(result.get("params") or q["params"]), **q["extra"], "columns": q["columns"],
                                    "run_seconds": round((time.time() - t0) * 10) / 10}, q["openings"], result)
+        left = left_out_report(q["floor"], q["params"], settings(p)["slab_edge_tol"], result, q["columns_on_dummy"])
+        if left:
+            params["left_out"] = left
         _name_dummy_columns(result, q["columns_on_dummy"])
         run = stored_run(q["floor"], result, params, q["auto"], q["parent"], params.get("line_edits") or [])
         return p.add_run(q["floor_id"], run)

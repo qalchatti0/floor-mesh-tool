@@ -70,7 +70,7 @@ function plan(fit){
 /* the whole floor on the screen; behind the Import page it waits until the plan is there again */
 function fitNow(){ if(!PLAN.fit) return; requestAnimationFrame(() => { if(!PLAN.fit || !$('mtView').clientWidth) return; PLAN.fit = false; cad.fit(); }); }
 function base(){
-  const f = MT.view.floor, m = MT.doc.mesh, on = MT.layers, fill = new Map(), add = (part, d) => { const c = colourOf(part); fill.set(c, (fill.get(c) || '') + d); }; let hatch = '', h = '', bad = '';
+  const f = MT.view.floor, m = MT.doc.mesh, on = MT.layers, fill = new Map(), add = (part, d) => { const c = colourOf(part); fill.set(c, (fill.get(c) || '') + d); }; let hatch = '', h = '', bad = '', off_ = '';
   const usual = usualLoad(MT.parts), loads = MT.show.loads;
   if(m && on.mesh){
     const at = new Map(); m.nf.forEach((_, u) => at.set(u, PT(m.at(u))));
@@ -78,22 +78,24 @@ function base(){
     let a = '', b = ''; m.topo().e.forEach(s => { const d = `M${at.get(s.a)}L${at.get(s.b)}`; s.f.length === 1 ? b += d : a += d; });
     MT.doc.unfinished().forEach(u => { if(u.red && m.F.has(u.f)) bad += ringD(m.ring(m.F.get(u.f))); });
     h = `<path class="ln" d="${a}"/><path class="bd" d="${b}"/>` + (bad ? `<path class="fold" d="${bad}"/>` : '');
+    const left = leftNow(f); f.shells.forEach(s => { const r = shellRing(s);
+      if(r.length > 2 && (left.uids.has(String(s.uid)) || left.sections.has(s.section) && (!isDummy(s.section) || on.offslab))) off_ += ringD(r); });
   } else if(on.shells){
-    const off = slabsLeftOut(f), gone = MT.doc.floor.out.slab; let b = '', o = '';
+    const off = slabsLeftOut(f), gone = MT.doc.floor.out.slab; let b = '';
     f.shells.forEach(s => { const r = shellRing(s); if(r.length < 3) return; const d = ringD(r), part = MT.parts.get(String(s.uid));
-      if(gone.has(String(s.uid)) || off.has(s.section)){ if(on.offslab || gone.has(String(s.uid))) o += d; return; } add(part, d); b += d; if(loads && part.load !== usual) hatch += d; });
-    h = `<path class="bd" d="${b}"/>` + (o ? `<path class="off" d="${o}"/>` : '');
+      if(gone.has(String(s.uid)) || off.has(s.section)){ if(gone.has(String(s.uid)) || !isDummy(s.section) || on.offslab) off_ += d; return; } add(part, d); b += d; if(loads && part.load !== usual) hatch += d; });
+    h = `<path class="bd" d="${b}"/>`;
   }
-  $('gBase').innerHTML = [...fill].map(([c, d]) => `<path d="${d}" fill="${c}"/>`).join('') + (hatch ? `<path fill="url(#mtHatch)" d="${hatch}"/>` : '') + h;
+  $('gBase').innerHTML = (off_ ? `<path class="off" d="${off_}"/>` : '') + [...fill].map(([c, d]) => `<path d="${d}" fill="${c}"/>`).join('') + (hatch ? `<path fill="url(#mtHatch)" d="${hatch}"/>` : '') + h;
 }
 function model(){
   const v = MT.view, f = v.floor, on = MT.layers, out = MT.doc.floor.out, L = []; const run = MT.run;
   if(on.openings && v.opening_list) v.opening_list.openings.forEach(o => L.push(`<polygon class="op${MT.ticked.includes(o.uid) ? ' cut' : ''}" data-op="${esc(o.uid)}" points="${o.vertices.map(PT).join(' ')}" data-tip="${esc('Opening ' + o.uid + (MT.ticked.includes(o.uid) ? ' · cut out' : ' · not cut') + (MT.tab === 'auto' ? ' (click to change)' : ''))}"/>`));
   f.plan_segments.forEach(g => { const wall = g.kind === 'WALL'; if(wall ? !on.walls : !on.beams) return; const no = wall && out.wall.has(String(g.uid));
     L.push(`<line class="${wall ? 'wall' : 'beam'}${no ? ' no' : ''}" x1="${g.x1}" y1="${-g.y1}" x2="${g.x2}" y2="${-g.y2}" data-tip="${esc((wall ? 'Wall ' : 'Beam ') + (g.label || g.uid) + (no ? ' · not used (deleted by you)' : ''))}"/>`); });
-  if(on.columns){ const b = f.bbox, r = Math.max(6, Math.min(12, (b.x_max - b.x_min) / 400)), all = columnsShown(), gone = dummyOnly(f), left = new Set(MT.doc.left || []);
-    all.forEach(c => { const no = out.col.has(String(c.uid)), dum = gone(c), rec = left.has(String(c.uid)); if(dum && !on.offslab && !no) return;
-      L.push(`<rect class="col${no ? ' no' : dum || rec ? ' out' : ''}" x="${c.x - r}" y="${-c.y - r}" width="${2 * r}" height="${2 * r}" data-tip="${esc('Column ' + (c.label || c.uid) + ' · ' + (c.section || 'no section') + (no ? ' · not used (deleted by you)' : dum ? ' · left out: it stands only on a dummy slab' : rec ? ' · left out' : ''))}"/>`); });
+  if(on.columns){ const b = f.bbox, r = Math.max(6, Math.min(12, (b.x_max - b.x_min) / 400)), all = columnsShown(), gone = dummyOnly(f), lone = onLeftOut(f), left = new Set(MT.doc.left || []);
+    all.forEach(c => { const mine = out.col.has(String(c.uid)), dum = gone(c), rec = left.has(String(c.uid)), alone = !dum && lone(c), no = mine || alone; if(dum && !on.offslab && !mine) return;
+      L.push(`<rect class="col${no ? ' no' : dum || rec ? ' out' : ''}" x="${c.x - r}" y="${-c.y - r}" width="${2 * r}" height="${2 * r}" data-tip="${esc('Column ' + (c.label || c.uid) + ' · ' + (c.section || 'no section') + (mine ? ' · not used (deleted by you)' : alone ? ' · not used: it stands only on slab that is left out' : dum ? ' · left out: it stands only on a dummy slab' : rec ? ' · left out' : ''))}"/>`); });
     const cmp = run ? run.column_compare : (source() === 'P3D' && v.column_list && v.column_list.compare); if(on.leftout && cmp) cmp.left_out.forEach(c => L.push(`<rect class="col out" x="${c.x - r}" y="${-c.y - r}" width="${2 * r}" height="${2 * r}" data-tip="${esc('Gravity column ' + (c.label || c.uid) + ' left out: ' + c.reason)}"/>`)); }
   const x = f.bbox; lineEdits().forEach(e => L.push(e.axis === 'X' ? `<line class="edit ${e.edit_type}" x1="${e.coordinate}" y1="${-x.y_max}" x2="${e.coordinate}" y2="${-x.y_min}"/>` : `<line class="edit ${e.edit_type}" x1="${x.x_min}" y1="${-e.coordinate}" x2="${x.x_max}" y2="${-e.coordinate}"/>`));
   const h = L.join(''); if(h !== PLAN.model){ PLAN.model = h; $('gModel').innerHTML = h; }

@@ -27,8 +27,12 @@ def edge_tol_name():
     return next((n for n in EDGE_TOL_NAMES if n in MeshParams.model_fields), None)
 
 
+# engine.Params takes these, the service's MeshParams does not: they go past its model to main.build
+ENGINE_ONLY = ("wall_stops",)
+
+
 def mesh_params(values: dict) -> dict:
-    return MeshParams(**values).model_dump()
+    return {**MeshParams(**values).model_dump(), **{k: values[k] for k in ENGINE_ONLY if k in values}}
 
 
 def _clean(result: dict) -> dict:
@@ -38,7 +42,8 @@ def _clean(result: dict) -> dict:
 def mesh(job_id: str, floor: dict, params: dict, auto: bool) -> dict:
     """In a child process, so it can be cancelled."""
     req = MeshRequest(floor=floor, params=params, auto_tune=auto)
-    return _clean(runjob.run(job_id, req.floor.model_dump(), req.params.model_dump(), req.auto_tune))
+    pr = {**req.params.model_dump(), **{k: params[k] for k in ENGINE_ONLY if k in params}}
+    return _clean(runjob.run(job_id, req.floor.model_dump(), pr, req.auto_tune))
 
 
 def cancel(job_id: str) -> bool:
