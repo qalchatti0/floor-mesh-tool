@@ -4,7 +4,8 @@
 const CMD = {
   all:{}, cur:null, last:null,
   add(id, d){ d.id = id; CMD.all[id] = d; return d; },
-  meshOk(){ return !!(MT.run && MT.run.status === 'SUCCEEDED'); },
+  meshOk(){ return !!(MT.doc && MT.doc.mesh); },
+  ready:c => c.before && !c.click || CMD.meshOk() || !!c.noMesh,
   start(id){
     const d = CMD.all[id]; if(!d) return;
     if(MT.page) closePage();
@@ -15,18 +16,15 @@ const CMD = {
     MT.lineTool = null; CMD.cur = d; CMD.last = id; MT.open.cmd = true;
     if(d.start) d.start();
     if(d.todo) say(d.label + ': not built yet');
-    render();
+    cursor(); panel(); bars(); prompt_(); over(''); rehover();
   },
-  leave(){ if(!CMD.cur) return; const d = CMD.cur; if(d.stop) d.stop(); CMD.cur = null; if($('mtPrompt')) render(); },
-  redraw(){ panel(); bars(); prompt_(); }
+  leave(){ if(!CMD.cur) return; const d = CMD.cur; if(d.stop) d.stop(); CMD.cur = null; cursor(); if($('mtPrompt')){ panel(); bars(); prompt_(); over(''); rehover(); } },
+  redraw(){ panel(); bars(); prompt_(); rehover(); }
 };
 /* registered with prompt and panel text only: built in the later blocks */
 const todo = (id, key, label, group, text, extra) => CMD.add(id, Object.assign({key, label, tab:'draw', group, todo:true,
   prompt:() => `${label}: not built yet. ${text}`, panel:h => { h.innerHTML = note(text) + note('Not built yet.'); }, enterText:() => null}, extra || {}));
-todo('select', 'V', 'Select Nodes', 'nodes', 'Click nodes or drag a box; right-click takes out.', {before:true});
-todo('move', 'M', 'Move', 'nodes', 'Hold a node or a line and drag it.');
 todo('line', 'L', 'Draw Line', 'lines', 'Click the start, then the end.');
-todo('delline', 'E', 'Delete Line', 'lines', 'Click one piece, the whole line goes.');
 todo('even', 'O', 'Even Out', 'elements', 'Drag a box over the area.');
 todo('delete', 'D', 'Delete', 'model', 'Columns, walls or slab parts: click or drag a box.', {before:true});
 todo('copy', 'C', 'Copy To Floors', 'model', 'Tick the floors, then Enter.');
@@ -39,7 +37,7 @@ function pressEnter(){
 function pressEsc(){
   if(MT.page) return closePage();
   const c = CMD.cur;
-  if(c){ if(c.back && c.back()) return CMD.redraw(), plan(); return CMD.leave(); }
+  if(c){ if(c.back && c.back()) return CMD.redraw(); return CMD.leave(); }
   if(MT.lineTool){ MT.lineTool = null; return panel(); }
 }
 function initKeys(){

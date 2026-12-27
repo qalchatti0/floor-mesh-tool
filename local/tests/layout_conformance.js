@@ -20,7 +20,7 @@ const conf = require(process.env.MT_CONF || path.join(kit, 'verify', 'conformanc
     r65: {tool: 'Floor Mesh Tool', panel: '#mtSide', verdict: '#mtHead .verdict', main: '#mtS_target_size', folds: '.sh.fold', all: '#mtHead [data-act=expand]'},
     r57: {stacks: ['#mtSide [data-sec=settings] .sb'], rows: ':scope > .rw', right: true},
   }));
-  await fresh(); await p.keyboard.press('Alt+d'); await p.keyboard.press('a'); await p.selectOption('#mtOpt_target', 'value');
+  await fresh(); await p.keyboard.press('Alt+d'); await p.keyboard.press('a');
   lines.push(...await conf(p, {r57: {stacks: ['#mtOpts'], rows: ':scope > .rw', right: true}}));
   lines.push(...await conf(p, {
     r56: {bar: '#mtCmdRow', clicks: ['#cmd-align', '#cmd-split', '#cmd-merge', '#cmd-select', '#cmd-move', '#cmd-line', '#cmd-delline', '#cmd-even', '#cmd-delete', '#cmd-copy']},

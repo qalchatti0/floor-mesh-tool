@@ -25,7 +25,8 @@ openings > pick a floor > Run Mesh {R}. Columns that look like recorders or dumm
 line before a run; none is removed without your answer. Every run is kept in the project. Export {Ctrl+Shift+E}
 writes the Excel tables.
 
-Undo Auto Mesh is not built yet.
+Undo Auto Mesh goes back to the slab as it was before the run; the edits after it go with it, and Redo {Ctrl+Y} brings
+them back.
 
 ## Project file
 
@@ -35,34 +36,29 @@ in `Projects\_recovery\` (or the folder `MT_DATA`); after a closed window or a c
 A folder project of the earlier version (a folder with `project.json`) opens too: it is copied, the folder is never
 written, and the first Save asks for the file.
 
-## Mesh edits
+## Drawing
 
-Align {A}, Split {X}, Merge {J}, Undo {Ctrl+Z}, Redo {Ctrl+Y}, on a finished mesh, on the Drawing tab. The prompt is in
-the command line, the options in the Panel. The first edit makes a new version of the run; a new run never writes over it. An edit is refused, and nothing
-moves, when the engine's own measure finds something broken that was not before.
+The commands work in the page (`page/mesh.js`), at once, and are never refused for a mesh rule. Elements are rings of 3 or
+more nodes; one that has not 4, a column with no corner on it and more than 4 elements at a node are "unfinished places"
+and get an amber ring. Two thicknesses or two loads are never joined. No command moves a column or a wall.
 
-Every element has 4 nodes, always. A row of nodes that would break a rule is left where it is and named; the other rows
-move. A Dummy slab is not meshed and not drawn unless ticked in (Panel, Slab Types).
-Columns that stand only on such a slab are left out too, and the run lists them in its warnings.
+The first edit makes a version of its own; a run is never written over. Every edit goes to the server behind the drawing,
+numbered, 0.4 s after the last one (`drawn/` in the project), and the undo steps are in the project file. Python measures
+the finished elements when things are quiet.
 
-Two limits of 4-node elements:
-
-- a split can stop in the next element only where that element has a side on the slab edge or an opening;
-- joining only the picked elements works only where the elements behind them need no re-shaping, or can be re-shaped
-  without bending a line over 45 deg. Elsewhere take the whole line out.
-
-On a real floor most mesh lines run through a column or along a wall, so a merge is often refused: a line can only come
-out if it can leave from one edge of the slab to another.
-
-`edits/` holds the edits as plain Python functions.
+A Dummy slab is not meshed and not drawn unless ticked in (Panel, Slab Types). Columns that stand only on such a slab are
+left out too, and the run lists them in its warnings.
 
 ## Tests
 
     .venv\Scripts\python.exe -m pytest tests -n 6     # engine, server and browser runs
+    node tests/mesh_test.js [run.json ...]  # 2,000 random edits on the mesh module
+    python tests/speed.py                  # the speed limits, alone, in Chrome
     python tests/proof.py --jobs 4         # node for node against mesh-service on every floor in fixtures/
 
 The .accdb reader test needs `tests/data/demo.accdb`, which is not committed (model files stay out).
 
 ## Files
 
-`server/` parsers, export, project store and project file, local server. `edits/` the mesh edits. `page/` the page. `tests/`. `requests/`, `FEEDBACK_LEDGER.md`.
+`server/` parsers, export, project store and project file, local server. `page/` the page (`mesh.js` the mesh,
+`draw.js` the drawing, `cmds.js` the commands, `doc.js` the level and its save). `tests/`. `requests/`, `FEEDBACK_LEDGER.md`.

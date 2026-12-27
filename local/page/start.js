@@ -21,7 +21,7 @@ function bars(){
   $('mtBar').querySelectorAll('button').forEach(b => {
     const id = b.dataset.cmd, c = CMD.all[id];
     b.classList.toggle('on', !!CMD.cur && CMD.cur.id === id);
-    b.classList.toggle('dim', id === 'run' ? !MT.view || busy_ : id === 'undomesh' ? !MT.history.can_undo : !c.before && !ok);
+    b.classList.toggle('dim', id === 'run' ? !MT.view || busy_ : id === 'undomesh' ? !(MT.doc && MT.doc.autoAt() >= 0) : !c.before && !ok);
   });
   const lay = $('mtLay');
   if(!lay.childElementCount) [['thickness', 'Thickness'], ['loads', 'Loads'], ['ortho', 'Ortho', 'F8'], ['snap', 'Snap', 'F3']].forEach(([k, n, key]) => {

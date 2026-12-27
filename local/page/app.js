@@ -2,8 +2,7 @@
 const MT = {
   project:null,                 /* project_view from the server */
   floorId:null, view:null,      /* floor_view of the level shown */
-  run:null, edit:null, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
-  history:{},                   /* the floor's Undo Auto Mesh state */
+  run:null, doc:null, parts:new Map(), pts:{}, thick:[], showUn:true, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
   tab:'auto', page:null, pages:[], panel:true, ortho:false, snap:true, show:{thickness:true, loads:true},
   layers:{shells:true, offslab:false, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
   open:{settings:true, cmd:true},   /* panel sections that are unfolded */
@@ -34,7 +33,7 @@ TK.toast = (msg, bad) => say(msg, bad);
 function prompt_(){
   const c = CMD.cur;
   const t = MT.ask ? MT.ask.text + '  Y / N, Esc stays' : MT.page ? 'Esc closes the page'
-    : c ? c.prompt() : !MT.view ? 'No model loaded: File > Import' : MT.tab === 'auto' ? `Run Mesh {R} meshes ${MT.view.floor.story_label}` : 'Press a command key';
+    : c ? c.prompt() : !MT.view ? 'No model loaded: File > Import' : MT.tab === 'auto' ? `Run Mesh {R} meshes ${MT.view.floor.story_label}` : MT.doc && MT.doc.mesh ? CMD.all.select.prompt() + '   [or press a command key]' : 'Run Mesh first: Auto Mesh tab {Alt+A}';
   $('mtPrompt').textContent = 'Command: ' + t; $('mtPrompt').title = t;
 }
 /* a question in the command line: resolves 'y', 'n' or null (Esc) */
@@ -77,7 +76,7 @@ const fileDir = () => MT.file.file ? MT.file.file.replace(/[\\/][^\\/]*$/, '') :
 function showDot(){ const d = $('mtStat'); d.innerHTML = '<i></i>' + (MT.file.dirty ? 'Not saved' : 'Saved'); d.classList.toggle('dirty', MT.file.dirty); }
 async function setProject(v){
   CMD.leave();
-  MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.history = {}; MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
+  MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.doc = null; SEL.clear(); MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
   showName();
   fillLevels();
   if(v.floors.length) await showFloor(v.floors[0].id); else render(true);
@@ -93,17 +92,16 @@ function fillLevels(){
   if(MT.floorId != null) s.value = MT.floorId;
 }
 function defaultTicks(list){ return list && list.openings ? list.openings.filter(o => o.default_on).map(o => o.uid) : []; }
-async function showFloor(id, keepRun){
-  const same = MT.floorId === +id;
+async function showFloor(id){
+  const same = MT.floorId === +id; if(!await flush()) return fillLevels();
   const v = await api('floor/view', {floor_id:+id}); if(!v) return;
-  MT.floorId = +id; MT.view = v;
-  if(!same){ CMD.leave(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; MT.run = null;
-    const ok = v.runs.find(r => r.status === 'SUCCEEDED'); if(ok) await loadRun(ok.id); }
-  else if(keepRun !== undefined) await loadRun(keepRun);
-  fillLevels(); render(!same);
+  MT.floorId = +id; MT.view = v; MT.thick = v.thick;
+  if(!same){ CMD.leave(); SEL.clear(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; }
+  openDoc(v); fillLevels(); render(!same);
 }
-async function loadRun(id){ if(id == null){ MT.run = null; return; } const r = await api('run/show', {run_id:id}); MT.run = r ? r.run : null; }
-async function showRun(id){ CMD.leave(); await loadRun(id); render(); }
+async function showRun(id){ CMD.leave(); await showMesh(`Mesh #${id} shown`, id); }
+/* the list of meshes of this floor, after one was added */
+async function refreshRuns(){ const f = MT.floorId, r = await api('run/list', {floor_id:f}); if(r && MT.floorId === f){ MT.view.runs = r.runs; MT.view.map_sources = r.map_sources; panel(); } }
 
 /* ---------- the run ---------- */
 function source(){ const v = MT.view, s = MT.project.settings.column_source;
@@ -114,7 +112,7 @@ async function setSetting(changes){ const r = await api('settings/set', {changes
 async function runMesh(){
   if(!MT.view) return say('Load a model first: File > Import', true);
   CMD.leave();
-  if(busy()) return;
+  if(busy() || !await flush()) return;
   const edits = lineEdits(), v = MT.view;
   const request = {column_source:source(), openings:MT.ticked, opening_list_id:v.opening_list ? v.opening_list.id : null, line_edits:edits,
     parent_run_id:edits.length && MT.run ? MT.run.id : null};
@@ -142,7 +140,7 @@ async function watchJob(){
     if(j.state === 'CANCELLED') say(`Run of ${j.story_label} cancelled: nothing was stored.`, false, 'job');
     else if(j.state === 'FAILED') say(j.error, true, 'job');
     else { say(`${j.story_label}: run #${j.run_id} finished in ${clock(j.elapsed_s)}.`, false, 'job');
-      if(j.floor_id === MT.floorId){ MT.pending = MT.pending.filter(e => !(MT.sent || []).includes(e)); await showFloor(MT.floorId, j.run_id); } await refreshProject(); }
+      if(j.floor_id === MT.floorId) MT.pending = MT.pending.filter(e => !(MT.sent || []).includes(e)); await runArrived(j.floor_id, j.run_id); await refreshProject(); }
     render();
   };
   tick();
@@ -154,12 +152,13 @@ async function copyMesh(from){
   say('Copying the mesh…'); const r = await api('copy/run', {floor_id:MT.floorId, source_run_id:from}, true);
   if(!r) return; if(r.suspects) return askSuspects(r.suspects, () => copyMesh(from));
   if(r.error){ say(r.error, true); if(r.mapping){ MT.layout = Object.assign({same:false, source_story:'the source level'}, r.mapping); panel(); } return; }
-  await showFloor(MT.floorId, r.run.id); say(`Mesh copied: run #${r.run.id}.`);
+  await showMesh('Copy', r.run.id); await refreshRuns(); say(`Mesh copied: run #${r.run.id}.`);
 }
 async function deleteRun(id){
-  if(await ask(`Delete run #${id}?`) !== 'y') return;
-  if(!await api('run/delete', {run_id:id})) return;
-  const keep = MT.run && MT.run.id !== id ? MT.run.id : null; if(!keep) MT.run = null;
-  MT.compare = null; MT.compareIds = MT.compareIds.filter(x => x !== id); await showFloor(MT.floorId, keep); say(`Run #${id} deleted.`);
+  if(MT.run && MT.run.id === id) return say(`Mesh #${id} is the one on the plan: show another one first`, true);
+  const d = MT.doc, used = d.steps.some(s => [...(s.run || []), ...Object.values(s.fork || {})].some(v => runId(v) === id));
+  if(await ask(`Delete run #${id}?` + (used ? ' Undo then stops before it.' : '')) !== 'y' || !await flush()) return;
+  const r = await api('run/delete', {run_id:id}); if(!r) return; if(r.steps_cut) await showFloor(MT.floorId);
+  MT.compare = null; MT.compareIds = MT.compareIds.filter(x => x !== id); await refreshRuns(); say(`Run #${id} deleted.`);
 }
 function render(fit){ plan(fit); panel(); bars(); prompt_(); }

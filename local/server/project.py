@@ -76,7 +76,12 @@ def touch(folder: str):
 
 
 def four_nodes(run: dict):
-    """Strict rule: every mesh element has 4 nodes. No run is stored otherwise, whatever made it."""
+    """Every element the engine makes has 4 nodes: no run is stored otherwise. A mesh the user draws (ringed) may hold any ring of 3 or more."""
+    if run.get("ringed"):
+        for e in run.get("elements") or []:
+            if len(set(e["nodes"])) < 3:
+                raise Refused(f"element {e.get('local_uid')} has under 3 nodes; the mesh was not stored", 500)
+        return
     for mesh in (run, *run.get("steps", [])):
         for e in mesh.get("elements") or []:
             if len(e["nodes"]) != 4 or len(set(e["nodes"])) != 4:

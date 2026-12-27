@@ -77,6 +77,7 @@ def test_every_command(served):
             page.wait_for_function("t => document.getElementById('mtImported').textContent.includes(t)", arg=done)
         shot("import")
         page.keyboard.press("Escape")
+        page.wait_for_function("() => { const g = document.getElementById('gBase').getBoundingClientRect(), v = document.getElementById('mtView').getBoundingClientRect(); return g.width > v.width * .4 && g.width <= v.width && g.left >= v.left; }")      # the whole floor is in view
         os.environ["WDT_PICK"] = str(tmp / "proj_FloorMesh.json")     # the first Save asks for the file; restored by monkeypatch
         page.keyboard.press("Control+s")
         page.wait_for_function("MT.project.name === 'proj' && document.getElementById('mtStat').textContent === 'Saved'")
@@ -102,7 +103,7 @@ def test_every_command(served):
         assert page.evaluate("MT.run.params.openings.uids") == ["O1"]
         assert page.evaluate("MT.run.params.exclude_sections") == ["DummySlab"]
         assert "every mesh rule passes" in page.inner_text("#mtHead")
-        assert page.locator("#mtSvg path.mesh").count() == 1
+        assert page.locator("#gBase path.ln").count() == 1
         shot("run")
 
         # line edit: the next run carries it
@@ -116,6 +117,31 @@ def test_every_command(served):
         second = page.evaluate("MT.run.id")
         assert page.evaluate("MT.run.line_edits.length") == 1 and page.evaluate("MT.run.parent_run_id") == first
         assert page.evaluate("MT.view.runs.length") == 2
+
+        # Undo Auto Mesh: the edits after the run go with it, Redo brings them back, also after a reload (FB011)
+        mesh = "MT.doc.mesh ? MT.doc.mesh.F.size : 0"
+        n = page.evaluate(mesh)
+        page.keyboard.press("Alt+d")
+        page.keyboard.press("x")
+        page.mouse.click(box["x"] + box["width"] * 0.4, box["y"] + box["height"] * 0.55)
+        page.wait_for_function(f"({mesh}) !== {n}")
+        cut = page.evaluate(mesh)
+        page.evaluate("flush()")
+        page.reload()
+        page.wait_for_selector("body[data-ready]")
+        page.wait_for_function("MT.doc && MT.doc.mesh")
+        page.click("#mtBar [data-cmd=undomesh]:visible")
+        msg("Undone: Auto mesh and 1 edit after it")
+        assert page.evaluate("MT.run") is None and page.evaluate(mesh) == 0      # the slab from the model
+        assert page.locator("#gBase path.ln").count() == 0 and "slab as in the model" in page.inner_text("#mtName")
+        for _ in range(2):
+            page.keyboard.press("Control+y")
+            page.wait_for_timeout(300)
+        assert page.evaluate(mesh) == cut
+        page.keyboard.press("Control+z")
+        page.wait_for_function("id => MT.run && MT.run.id === id", arg=second)
+        page.keyboard.press("Alt+a")
+        page.click("[data-act=expand]")
 
         # compare two runs
         page.check(f"input[data-cmp='{first}']")
@@ -156,11 +182,19 @@ def test_every_command(served):
         page.wait_for_timeout(500)
         assert page.evaluate("async () => (await api('floor/view', {floor_id: MT.floorId})).runs.length") == before
 
-        # delete a run (asks first)
+        # delete a run (asks first); the one on the plan stays, and undo ends where it would need the deleted one
         page.click("[data-del]")
-        msg("Delete run #")
+        msg("is the one on the plan")
+        page.select_option("#mtFloor", label="L02")
+        page.wait_for_function("MT.view.floor.story_label === 'L02'")
+        before = page.evaluate("MT.view.runs.length")
+        page.click(f"[data-del='{second}']")
+        msg(f"Delete run #{second}? Undo then stops before it.")
         page.keyboard.press("y")
         page.wait_for_function("n => MT.view.runs.length === n", arg=before - 1)
+        assert page.evaluate("MT.run.id") == first
+        page.keyboard.press("Control+z")
+        msg("Nothing to undo")
 
         # Import and Export are tabs with an x; Esc and the x close them
         for key, name in (("Control+Shift+I", "Import"), ("Control+Shift+E", "Export")):
@@ -176,64 +210,5 @@ def test_every_command(served):
         page.reload()
         page.wait_for_selector("body[data-ready]")
         page.wait_for_function("MT.project && MT.project.name === 'proj' && MT.view")
-        assert errors == []
-        b.close()
-
-
-def test_edit_commands_on_the_page(served):
-    url, data, tmp = served
-    shots = os.environ.get("MT_SHOTS")
-    from test_edit_service import project_with_mesh
-    p_, fid, rid = project_with_mesh(tmp)
-    with pw.sync_playwright() as p:
-        b = browser_of(p)
-        page = b.new_page(viewport={"width": 1500, "height": 850})
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto(url)
-        page.wait_for_selector("body[data-ready]")
-        os.environ["WDT_PICK"] = p_.folder
-        page.keyboard.press("Control+O")
-        page.wait_for_function("MT.run && MT.run.elements.length === 12")
-
-        def msg(text):
-            page.wait_for_function(SAID, arg=text, timeout=30000)
-
-        def click(x, y):                       # a point of the plan, in inches
-            at = page.evaluate("([x, y]) => { const s = document.getElementById('mtSvg'), p = s.createSVGPoint(); p.x = x; p.y = -y;"
-                               " const q = p.matrixTransform(s.getScreenCTM()); return [q.x, q.y]; }", [x, y])
-            page.mouse.click(*at)
-
-        page.keyboard.press("x")
-        msg("Split: click an element")
-        click(375, 260)
-        msg("Split: elements 12 → 15")
-        page.keyboard.press("Control+z")
-        msg("Undone")
-        assert page.evaluate("MT.run.elements.length") == 12
-        page.keyboard.press("Control+y")
-        msg("Redone")
-        page.keyboard.press("Escape")
-        page.keyboard.press("j")
-        click(125, 125)
-        click(125, 375)
-        msg("2 picked")
-        page.keyboard.press("Enter")
-        msg("Merge: elements 15")
-        page.keyboard.press("Escape")
-        page.keyboard.press("a")
-        page.select_option("#mtOpt_target", "value")
-        page.fill("#mtOpt_value", "520")
-        page.press("#mtOpt_value", "Enter")
-        page.fill("#mtOpt_tol", "25")
-        page.press("#mtOpt_tol", "Enter")
-        click(0, 500)
-        page.click("#mtApply")
-        msg("would move")
-        if shots:
-            page.screenshot(path=os.path.join(shots, "align.png"))
-        page.keyboard.press("q")
-        msg("click a node")
-        page.keyboard.press("Escape")
         assert errors == []
         b.close()

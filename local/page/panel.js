@@ -10,14 +10,17 @@ function verdict(){
   if(!MT.view) return '<span>No model loaded</span>';
   if(!r) return `<span>${esc(MT.view.floor.story_label)}: not meshed yet</span>`;
   if(r.status !== 'SUCCEEDED') return `<span class="tk-ng">✗ Run #${r.id} ${esc(r.status)}</span>`;
-  const bad = r.metrics.broken_rules || [];
-  return bad.length ? `<span class="tk-ng">✗ Run #${r.id}: ${bad.length} rule(s) broken · ${r.metrics.element_count} elements</span>` : `<span class="tk-ok">✓ Run #${r.id}: every mesh rule passes · ${r.metrics.element_count} elements</span>`;
+  const n = MT.doc.mesh ? MT.doc.mesh.F.size : 0, m = r.metrics;
+  if(MT.doc.drawn && (!m || DRAWN.at !== MT.doc.no)) return `<span>Mesh #${r.id}, edited by you · ${n} elements</span>`;
+  const bad = m.broken_rules || [];
+  return bad.length ? `<span class="tk-ng">✗ Run #${r.id}: ${bad.length} rule(s) broken · ${n} elements</span>` : `<span class="tk-ok">✓ Run #${r.id}: every mesh rule passes · ${n} elements</span>`;
 }
 function reportBody(){
   const r = MT.run; if(!r) return '';
   if(r.status !== 'SUCCEEDED') return `<p class="tk-ng">${esc(r.status)}: ${esc(r.rejection_reason)}</p>`;
-  const m = r.metrics, p = r.params, w = r.validation_warnings || [];
+  const m = r.metrics, p = r.params || {}, w = r.validation_warnings || [];
   const check = (ok, t) => `<li class="${ok ? 'pass' : 'fail'}">${ok ? '✓' : '✗'} ${esc(t)}</li>`;
+  if(!m) return note('Edited by you, not measured yet.');
   let h = '<ul class="mt-checks">' + check(m.columns_on_node === m.columns_total, `columns on a node: ${m.columns_on_node} of ${m.columns_total}`) +
     check(m.segments_fully_on_edges === m.segments_total, `walls/beams along mesh edges: ${m.segments_fully_on_edges} of ${m.segments_total}`) +
     check(m.bad_elements === 0, `folded elements: ${m.bad_elements}`) + check(Math.abs(m.area_error) <= 0.03, `mesh area vs slab: ${(m.area_error*100).toFixed(2)}%`) +
@@ -59,7 +62,7 @@ function settingsBody(){
     (MT.pending.length ? `<ul class="mt-list">${MT.pending.map((e, k) => `<li>${e.edit_type} ${e.axis === 'X' ? 'x' : 'y'} = ${e.coordinate} in <button type="button" class="tk-b" data-unline="${k}">✕</button></li>`).join('')}</ul>` : '') +
     (running() ? `<button type="button" class="wide pri" id="mtCancel" data-act="cancel"><span id="mtProg">Meshing · Stop</span></button>`
       : `<button type="button" class="wide pri" data-act="run">Run Mesh</button>`) +
-    `<button type="button" class="wide${MT.history.can_undo ? '' : ' dim'}" data-act="undomesh">Undo Auto Mesh</button>`;
+    `<button type="button" class="wide${(MT.doc && MT.doc.autoAt() >= 0) ? '' : ' dim'}" data-act="undomesh">Undo Auto Mesh</button>`;
 }
 const slabTypes = () => MT.view ? [...new Set(MT.view.floor.shells.map(x => x.section).filter(Boolean))].sort() : [];
 function slabBody(){
@@ -139,10 +142,15 @@ function cmdSection(){
 }
 function fillCmd(){
   const host = $('mtOpts'); if(!host) return;
-  const c = CMD.cur, go = $('mtApply');
+  const c = CMD.cur;
   host.innerHTML = '';
   if(c && c.panel) c.panel(host);
   if(!c) host.innerHTML = note('Press a command key or a button above.');
+  enterButton();
+}
+/* what Enter does now; the options above it are not touched, so nothing jumps while nodes are picked */
+function enterButton(){
+  const go = $('mtApply'), c = CMD.cur; if(!go) return;
   const t = c && c.enterText ? c.enterText() : null;
   go.innerHTML = t ? esc(t) + '<kbd>Enter</kbd>' : 'Enter'; go.classList.toggle('dim', !t); go.classList.toggle('pri', !!t);
 }

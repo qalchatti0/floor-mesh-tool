@@ -213,6 +213,23 @@ def floor_view(p: Project, floor_id) -> dict:
             "runs": list_runs(p, floor_id), "map_sources": map_sources(p, floor_id)}
 
 
+def thicknesses(p: Project) -> list:
+    """Every slab thickness of the project, thinnest first: the same thickness has the same colour on every floor."""
+    key = (p.folder, tuple(p.floor_ids()))
+    if key not in _thick:
+        out = set()
+        for i in p.floor_ids():
+            f = p.floor(i)
+            used = {s.get("section") for s in f["shells"]}
+            out |= {s["thickness_in"] for s in f.get("slab_props", []) if s["section"] in used and s["thickness_in"] is not None}
+        _thick.clear()
+        _thick[key] = sorted(out)
+    return _thick[key]
+
+
+_thick: dict = {}
+
+
 def delete_floor(p: Project, floor_id):
     with lock:
         p.delete_floor(floor_id)
@@ -299,15 +316,44 @@ def openings_of_run(p: Project, floor: dict, run: dict) -> list:
 def floor_of_run(p: Project, floor_id, run: dict) -> dict:
     """The level with the columns and openings a stored run was made with."""
     stored = p.floor(floor_id)
-    floor = ol.with_openings(stored, openings_of_run(p, stored, run))
+    cut = (run.get("params") or {}).get("deleted") or {}
+    floor = with_cut_openings(stored, openings_of_run(p, stored, run), cut)
     c = (run.get("params") or {}).get("columns")
     if not c or c.get("source") != "P3D":
-        return floor
+        return without(floor, cut)
     lst = p.list_of("columns", c["list_id"])
     entry = lst and lst["stories"].get(floor["story_label"])
     if not entry:
         raise Refused("the P3D column list of this run is gone", 409)
-    return cl.with_columns(floor, cl.entry_for_floor(entry, floor))
+    return without(cl.with_columns(floor, cl.entry_for_floor(entry, floor)), cut)
+
+
+# ---- what the user deleted on a level (drawn.py keeps it) --------------------------------------------------------------
+def deleted_now(p: Project, floor_id) -> dict:
+    """{"col", "wall", "slab": uids, "holes": rings of deleted elements that stay openings}"""
+    import drawn
+    v = drawn.level(p, floor_id).view()
+    return {**{k: list(v["out"].get(k) or []) for k in ("col", "wall", "slab")}, "holes": [h["ring"] for h in v["holes"] if h.get("on")]}
+
+
+def without(floor: dict, cut: dict) -> dict:
+    """The level without the columns and walls the user deleted; the stored level is not changed."""
+    cols, walls = ({str(u) for u in cut.get(k) or []} for k in ("col", "wall"))
+    if not cols and not walls:
+        return floor
+    return {**floor, "plan_columns": [c for c in floor["plan_columns"] if str(c["uid"]) not in cols],
+            "plan_segments": [g for g in floor["plan_segments"] if g["kind"] != "WALL" or str(g["uid"]) not in walls]}
+
+
+def with_cut_openings(floor: dict, openings: list, cut: dict) -> dict:
+    """The openings of a run, with the deleted elements that stay open; elements side by side are one opening."""
+    rings = [Polygon(r).buffer(0) for r in cut.get("holes") or []]
+    if not rings:
+        return ol.with_openings(floor, openings)
+    from shapely.ops import unary_union
+    u = unary_union(rings)
+    hand = [{"uid": f"Deleted {i + 1}", "vertices": [[x, y] for x, y in list(g.exterior.coords)[:-1]]} for i, g in enumerate(getattr(u, "geoms", [u])) if g.area > 1]
+    return ol.with_openings(floor, [*openings, *hand])
 
 
 def _record_openings(params: dict, record, result: dict) -> dict:
@@ -381,16 +427,19 @@ def prepare(p: Project, floor_id, req: dict) -> dict:
     openings, record = choose_openings(p, stored, req.get("openings"), req.get("opening_list_id"))
     source = column_source(p, stored, req.get("column_source"))
     floor, columns = choose_columns(p, stored, source)
+    cut = deleted_now(p, floor_id)
+    floor = without(floor, cut)
     found = suspects(floor, source, settings(p)["column_choices"])
     open_ = [c for c in found if c["remove"] is None]
     if open_:
         raise Refused(f"{len(open_)} column(s) look like recorders or dummies: say which to remove before the run", 409, {"suspects": found})
     values["exclude_column_sections"] = []          # nothing is removed by its name alone: only what the user ticked
     values["exclude_column_uids"] = [c["uid"] for c in found if c["remove"]]
+    values["exclude_slab_uids"] = cut["slab"]
     dummy = _leave_out(values, floor)
-    return {"floor_id": int(floor_id), "columns_on_dummy": dummy, "floor": ol.with_openings(floor, openings), "columns": columns, "openings": record,
+    return {"floor_id": int(floor_id), "columns_on_dummy": dummy, "floor": with_cut_openings(floor, openings, cut), "columns": columns, "openings": record,
             "params": eng.mesh_params(values), "auto": auto, "parent": int(parent) if parent else None,
-            "extra": {"slab_edge_tol": settings(p)["slab_edge_tol"]} if eng.edge_tol_name() else {}}
+            "extra": {**({"slab_edge_tol": settings(p)["slab_edge_tol"]} if eng.edge_tol_name() else {}), **({"deleted": cut} if any(cut.values()) else {})}}
 
 
 def stored_run(floor: dict, result: dict, params: dict, auto: bool, parent, line_edits) -> dict:
@@ -568,8 +617,9 @@ def _map_pair(p: Project, floor_id, run_id):
     target = p.floor(floor_id)
     cols = ((source.get("params") or {}).get("columns") or {}).get("source")
     with_cols, columns = choose_columns(p, target, cols)
-    openings, solid, record = _matching_openings(p, target, floor_a.get("openings") or [])
-    floor_b = ol.with_openings(with_cols, openings)
+    cut = {"holes": ((source.get("params") or {}).get("deleted") or {}).get("holes") or []}          # holes are part of the mesh and go along
+    openings, solid, record = _matching_openings(p, target, [o for o in floor_a.get("openings") or [] if not str(o["uid"]).startswith("Deleted ")])
+    floor_b = with_cut_openings(with_cols, openings, cut)
     # the removed columns are the ones the user ticked, on this level as on the source level
     params = dict(source.get("params") or {})
     found = suspects(with_cols, cols or "GRAVITY", settings(p)["column_choices"])

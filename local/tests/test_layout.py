@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from test_edit_service import project_with_mesh
+from helpers import project_with_mesh
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 pw = pytest.importorskip("playwright.sync_api")
@@ -144,7 +144,6 @@ def test_every_key(served):
             assert title() == name, key
             assert name.split()[0].lower() in page.inner_text("#mtPrompt").lower() or key in "ax", key
         s.press("v")
-        s.said("Select Nodes: not built yet")
         s.press("Escape")
         assert title() == "No Command"
         s.press("Enter")                                # Enter with no command repeats the last one
@@ -154,9 +153,9 @@ def test_every_key(served):
         assert title() == "Select Nodes"
         s.press("a")
         page.keyboard.press("y")                        # in Align, x / y give the direction
-        assert page.input_value("#mtOpt_axis") == "y"
+        assert page.input_value("#mtAlAx") == "Y"
         page.keyboard.press("x")
-        assert page.input_value("#mtOpt_axis") == "x" and title() == "Align"
+        assert page.input_value("#mtAlAx") == "X" and title() == "Align"
         s.press("Delete")
         assert title() == "Delete"
         s.press("Escape")

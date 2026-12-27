@@ -18,7 +18,7 @@ import uuid
 
 from project import FORMAT, TOOL, Project, Refused, now, read, recovery_info, set_recovery, write
 
-KEY = re.compile(r"project\.json|floors/floor_\d+\.json|lists/(columns|openings)_\d+\.json|runs/floor_\d+/run_\d+\.json")
+KEY = re.compile(r"project\.json|floors/floor_\d+\.json|lists/(columns|openings)_\d+\.json|runs/floor_\d+/run_\d+\.json|drawn/floor_\d+\.json")
 FILE_FORMAT = 2
 
 

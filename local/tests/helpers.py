@@ -78,6 +78,20 @@ def new_project(tmp_path, *floors, name="p"):
     return (p, *ids)
 
 
+def project_with_mesh(tmp_path, w=1000, h=750, n=4, m=3, **more):
+    """A level with a made-up grid mesh of n x m elements, 12 as it is."""
+    import grid as g
+    xs, ys = [w * i / n for i in range(n + 1)], [h * i / m for i in range(m + 1)]
+    f = {**g.floor(w=w, h=h, **{k: more.pop(k) for k in ("cols", "walls") if k in more}), "slab_props": [], "shell_loads": [], "rejections": [], "validation_warnings": [],
+         "bbox": {"x_min": 0, "x_max": w, "y_min": 0, "y_max": h}, "story_elev_z": 0, "source_filename": "t", "source_sha256": "x", **more}
+    p, fid = new_project(tmp_path, f)
+    q = g.grid(xs, ys)
+    run_ = {"status": "SUCCEEDED", "kind": "RUN", "params": {}, "line_edits": [], "validation_warnings": [], "metrics": {},
+            "nodes": [{"local_uid": u, "x": x, "y": y, "is_original": False} for u, (x, y) in q.xy.items()],
+            "elements": [{"local_uid": i + 1, "nodes": r, "parent_uid": "S1", "section": "SLAB"} for i, r in enumerate(q.quads)]}
+    return p, fid, p.add_run(fid, run_)
+
+
 def run(p, floor_id, **req):
     """A run as the page asks for one; returns the stored run."""
     q = service.prepare(p, floor_id, req)

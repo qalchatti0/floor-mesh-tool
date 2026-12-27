@@ -24,7 +24,8 @@ PROJECTS = os.path.join(LOCAL, "Projects")
 KIT = os.environ.get("MT_KIT") or os.path.abspath(os.path.join(LOCAL, "..", "..", "_ToolKit"))
 sys.path.insert(0, HERE)
 
-import edit_service
+import draw_service                             # noqa: E402
+import drawn
 import projectfile
 import service                                  # noqa: E402
 from project import Project, Refused, read          # noqa: E402
@@ -96,6 +97,10 @@ def _p(body) -> Project:
 
 def _take(make) -> dict:
     """New / Open: refused while a level is meshed, so the job never loses its folder."""
+    now = projectfile.current(data_root())
+    if now:                                      # what was drawn last is on disk before the project is left
+        drawn.settle_all(Project(now))
+        drawn.forget(now)
     if service.active_job():
         raise Refused("a level is still being meshed: wait for it or cancel it first", 409)
     with service.lock:
@@ -107,6 +112,7 @@ def _take(make) -> dict:
 def _save(body) -> dict:
     with service.lock:
         p = _p(body)
+        drawn.settle_all(p)
         done = projectfile.save(p, body.get("path"))
         return {**done, "name": p.meta()["name"]}
 
@@ -121,18 +127,12 @@ ROUTES = {
     "load/model": lambda b: service.load_model(_p(b), b.get("path")),
     "load/openings": lambda b: service.load_openings(_p(b), b.get("path")),
     "load/columns": lambda b: service.load_columns(_p(b), b.get("path")),
-    "floor/view": lambda b: service.floor_view(_p(b), b["floor_id"]),
     "floor/delete": lambda b: service.delete_floor(_p(b), b["floor_id"]) or {"ok": True},
     "settings/set": lambda b: {"settings": service.set_settings(_p(b), b.get("changes") or {})},
     "columns/check": lambda b: service.check_columns(_p(b), b["floor_id"], b.get("source")),
-    "run/start": lambda b: {"job": service.start_job(_p(b), b["floor_id"], b.get("request") or {})},
+    **{k: (lambda b, f=f: f(_p(b), b)) for k, f in draw_service.ROUTES.items()},
     "run/job": lambda b: {"job": service.job(b["id"])},
     "run/cancel": lambda b: {"job": service.cancel_job(b["id"])},
-    "run/show": lambda b: {"run": service.full_run(_p(b), b["run_id"])},
-    "run/delete": lambda b: service.delete_run(_p(b), b["run_id"]) or {"ok": True},
-    "edit/preview": lambda b: edit_service.preview(_p(b), b["run_id"], b.get("spec") or {}),
-    "edit/apply": lambda b: edit_service.apply(_p(b), b["run_id"], b.get("spec") or {}),
-    "edit/step": lambda b: edit_service.step(_p(b), b["run_id"], 1 if b.get("by", 0) > 0 else -1),
     "run/compare": lambda b: service.compare(_p(b), b["a"], b["b"]),
     "copy/check": lambda b: service.layout_check(_p(b), b["floor_id"], b.get("source_floor_id"), b.get("source_run_id")),
     "copy/run": lambda b: {"run": service.copy_from(_p(b), b["floor_id"], b["source_run_id"])},

@@ -9,7 +9,7 @@ import pytest
 import projectfile
 import service
 from project import Project, Refused, recovery_info
-from test_edit_service import project_with_mesh
+from helpers import project_with_mesh
 
 
 def content(p: Project) -> dict:

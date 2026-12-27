@@ -43,7 +43,7 @@ function importRow(c, label, id, types, route, after){
 async function reloadFloor(){
   if(MT.floorId == null) return;
   const v = await api('floor/view', {floor_id:MT.floorId});
-  if(v){ const had = MT.view && MT.view.opening_list; MT.view = v; MT.history = v.history || {}; if(!had) MT.ticked = defaultTicks(v.opening_list); plan(); panel(); bars(); }
+  if(v){ const had = MT.view && MT.view.opening_list; MT.view = v; openDoc(v); if(!had) MT.ticked = defaultTicks(v.opening_list); plan(); panel(); bars(); }
 }
 function importPage(el){
   el.appendChild(E2('h2', {text:'Import'}));
@@ -73,7 +73,7 @@ function exportPage(el){
   if(!MT.project || !MT.run || MT.run.status !== 'SUCCEEDED'){ c.appendChild(E2('p', {text:'Show a succeeded run first (Meshes Of This Floor).'})); el.appendChild(c); return; }
   const run = MT.run, f = MT.view.floor, dir = exportDir(), sep = dir.includes('\\') ? '\\' : '/';
   const name = `mesh_${f.story_label.replace(/[^A-Za-z0-9]+/g, '_')}_run${run.id}.xlsx`;
-  c.appendChild(E2('p', {text:`Level ${f.story_label}, run #${run.id}, ${run.elements.length} elements. Import into the Gravity model this level came from.`}));
+  c.appendChild(E2('p', {text:`Level ${f.story_label}, run #${run.id}, ${MT.doc.mesh ? MT.doc.mesh.F.size : 0} elements. Import into the Gravity model this level came from.`}));
   const pb = TK.pathBox({kind:'file', id:'mtExpPath', value:dir ? dir + sep + name : '', placeholder:'full path of the .xlsx file', types:[['Excel workbook', '*.xlsx']]});
   c.appendChild(TK.field('File', pb));
   const go = E2('button', {type:'button', cls:'tk-b on', id:'mtExpGo', text:'Export'}), out = E2('div', {cls:'tk-mini', id:'mtExpOut'});

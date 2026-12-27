@@ -101,22 +101,41 @@ kbd{font:600 10px "Segoe UI",Arial,sans-serif;border:1px solid currentColor;bord
 #mtPage h2{font-size:15px;margin:0 0 12px}
 #mtPage .tk-card{max-width:900px;margin:0 auto 12px}
 
-/* the plan */
-#mtSvg .slab{stroke:#7a90a8;stroke-width:1px;vector-effect:non-scaling-stroke}
-#mtSvg .slab.off{fill:#fff !important;stroke-dasharray:4 3}
-#mtSvg .slab:hover{fill:#ffd9a0 !important}
-#mtSvg .loadarea{fill:url(#mtHatch);pointer-events:none}
-#mtSvg .op{fill:none;stroke:#8a5a00;stroke-width:1px;stroke-dasharray:5 3;vector-effect:non-scaling-stroke;cursor:pointer;pointer-events:all}
+/* the plan: gBase, gModel, gUn, gOver (draw.js). Nothing here changes on hover: hover is drawn in gOver. */
+#mtView{position:relative}
+#mtSvg path,#mtSvg line,#mtSvg polygon,#mtSvg rect,#mtSvg circle{vector-effect:non-scaling-stroke}
+#gBase,#gUn,#gOver{pointer-events:none}
+#mtSvg .ln{fill:none;stroke:#7a90a8;stroke-width:1px}
+#mtSvg .bd{fill:none;stroke:#33435c;stroke-width:1.6px}
+#mtSvg .off{fill:#fff;stroke:#7a90a8;stroke-dasharray:4 3}
+#mtSvg .fold{fill:rgba(224,48,48,.35);stroke:#e03030;stroke-width:1.6px}
+#mtSvg .op{fill:none;stroke:#8a5a00;stroke-dasharray:5 3;cursor:pointer;pointer-events:all}
 #mtSvg .op.cut{fill:#fff;stroke:#c0392b;stroke-dasharray:none}
-#mtSvg .wall{stroke:#c0392b;stroke-width:3px;vector-effect:non-scaling-stroke}
-#mtSvg .beam{stroke:#8e44ad;stroke-width:2px;vector-effect:non-scaling-stroke}
+#mtSvg .wall{stroke:#c0392b;stroke-width:3px}
+#mtSvg .beam{stroke:#8e44ad;stroke-width:2px}
 #mtSvg .col{fill:#1a6b1a}
-#mtSvg .col.rec{fill:#9aa3ae}
-#mtSvg .col.out{fill:none;stroke:#d9730d;stroke-width:1.5px;vector-effect:non-scaling-stroke}
-#mtSvg .mesh{fill:none;stroke:#2b4a6f;stroke-width:1px;vector-effect:non-scaling-stroke;pointer-events:none}
-#mtSvg .edit{stroke-width:1.5px;stroke-dasharray:8 4;vector-effect:non-scaling-stroke}
+#mtSvg .col.out{fill:#fff;stroke:#d9730d;stroke-width:1.5px}
+#mtSvg .wall.no{stroke:#9aa3ae;stroke-width:2px;stroke-dasharray:6 4}
+#mtSvg .col.no{fill:#fff;stroke:#9aa3ae;stroke-width:1.5px;stroke-dasharray:4 3}
+#mtSvg .un{fill:none;stroke:#e08a00;stroke-width:2.2px}
+#mtSvg .edit{stroke-width:1.5px;stroke-dasharray:8 4}
 #mtSvg .edit.ADD{stroke:#0a8f3c}#mtSvg .edit.REMOVE{stroke:#c0392b}
-#mtSvg .pick{fill:rgba(240,120,0,.2);stroke:#f07800;stroke-width:2;vector-effect:non-scaling-stroke}
-#mtSvg .win{fill:#1f5fbf14;stroke:#1f5fbf;stroke-dasharray:6 4;vector-effect:non-scaling-stroke}
-#mtSvg .move{stroke:#1f5fbf;stroke-width:2;stroke-dasharray:5 3;vector-effect:non-scaling-stroke}
-#mtSvg .ghost{fill:none;stroke:#1f5fbf;stroke-width:2;stroke-dasharray:5 3;vector-effect:non-scaling-stroke}
+/* the overlay: picks orange, hover light blue, result shades blue dashed, snap green, stays red dotted */
+#gOver .pk{fill:#f07800}
+#gOver .ring{fill:none;stroke:#f07800;stroke-width:3px}
+#gOver .hv{fill:none;stroke:#1595e0;stroke-width:2.6px}
+#gOver .hv.full{fill:#1595e0}
+#gOver .ho{fill:rgba(21,149,224,.14);stroke:#1595e0;stroke-width:2px}
+#gOver .hl{fill:none;stroke:#1595e0;stroke-width:4px}
+#gOver .pl{fill:none;stroke:#f07800;stroke-width:4.5px}
+#gOver .pf{fill:rgba(240,120,0,.28);stroke:#f07800;stroke-width:2px}
+#gOver .stay{fill:none;stroke:#e03030;stroke-width:3px;stroke-dasharray:2 4}
+#gOver .gh{fill:rgba(31,95,191,.10);stroke:#1f5fbf;stroke-width:1.6px;stroke-dasharray:6 4}
+#gOver .ghl{fill:none;stroke:#1f5fbf;stroke-width:1.6px;stroke-dasharray:6 4}
+#gOver .to{fill:#1f5fbf}
+#gOver .dl{fill:none;stroke:#1f5fbf;stroke-width:2.4px}
+#gOver .sn{fill:none;stroke:#18a058;stroke-width:2.2px}
+#gOver .guide{fill:none;stroke:#18a058;stroke-width:1.4px;stroke-dasharray:5 4}
+#gOver .bx{fill:rgba(31,95,191,.08);stroke:#1f5fbf;stroke-width:1.2px}
+#gOver .bx.cross{stroke-dasharray:6 4}
+#mtTyped{position:absolute;left:0;top:0;pointer-events:none;background:#25335c;color:#fff;font:12px/20px "Segoe UI",Arial,sans-serif;padding:0 7px;border-radius:5px;white-space:nowrap;height:20px}
