@@ -10,7 +10,8 @@
 //   areas     one per element, corners counter-clockwise seen from above (+Z),
 //             3 nodes for a triangle. "replaces" = the parent slab the element
 //             takes over from: the bridge deletes those, in the copy only. A
-//             slab that no element comes from is not listed and stays.
+//             slab that no element comes from stays, unless elements of the same
+//             section and loads cover all of it: then one of them names it.
 //             No opening areas: the openings are read from the text model of this
 //             same ETABS model, so their objects are already in the copy.
 //   loads     uniform area loads, inherited from the parent slab.
@@ -28,6 +29,7 @@ import { areaOnSlab } from '../services/openingList.js'
 const MIN_AREA = 1            // sq in: below this an element has no area
 const OVER_AREA = 144         // sq in and 1 % of the element: the engine's own measure of "covers an opening"
 const OVER_SHARE = 0.01
+const COVERED = 0.99          // of a slab: elements that cover this much of it cover all of it
 
 const overLimit = (area) => Math.max(OVER_AREA, OVER_SHARE * area)
 const xy = (pts) => pts.map((p) => [p.x, p.y])
@@ -89,11 +91,37 @@ function shapeElements(mesh) {
   })
 }
 
+// A small slab may have no element of its own because elements of the slab beside it cover it. When those have the same section,
+// diaphragm and loads and cover all of it, one of them names it in "replaces", so the copy does not hold it twice. That element's own
+// slab must be named by another element too. OUT: Map element name -> slab uid.
+function takeOvers(slabs, floor, elements) {
+  const count = new Map()
+  for (const e of elements) count.set(e.element.parent_uid, (count.get(e.element.parent_uid) || 0) + 1)
+  const loadsOf = (uid) => floor.shell_loads.filter((l) => l.shell_uid === uid).map((l) => `${l.pattern}|${l.direction}|${l.load_ksi}`).sort().join(' ')
+  const shells = new Map(floor.shells.map((s) => [s.uid, s]))
+  const kind = (uid) => { const s = shells.get(uid); return s?.section ? [s.section, s.diaphragm || '', loadsOf(uid)].join(' / ') : null }
+  const out = new Map()
+  for (const s of slabs) {
+    if (count.has(s.uid)) continue
+    const own = kind(s.uid), area = Math.abs(shoelaceArea(s.pts))
+    if (!own) continue
+    const over = elements.map((e) => ({ e, a: e.pts.length < 3 || kind(e.element.parent_uid) !== own ? 0 : areaOnSlab(xy(e.pts), [xy(s.pts)]) })).filter((x) => x.a > 0)
+    if (area < MIN_AREA || over.reduce((sum, x) => sum + x.a, 0) < COVERED * area) continue
+    const taker = over.sort((x, y) => y.a - x.a).find(({ e }) => !out.has(e.name) && count.get(e.element.parent_uid) > 1)
+    if (!taker) continue
+    out.set(taker.e.name, s.uid)
+    count.set(taker.e.element.parent_uid, count.get(taker.e.element.parent_uid) - 1)
+    count.set(s.uid, 1)
+  }
+  return out
+}
+
 function split(floor, elements) {
   const at = new Map(floor.points.map((p) => [p.uid, p]))
-  const parents = new Set(elements.map((e) => e.element.parent_uid).filter(Boolean))
   const slabs = floor.shells.map((s) => ({ uid: s.uid, pts: s.vertices.map((u) => at.get(u)) }))
-  return { slabs, replaced: slabs.filter((s) => parents.has(s.uid)), kept: slabs.filter((s) => !parents.has(s.uid)) }
+  const takes = takeOvers(slabs, floor, elements)
+  const parents = new Set([...elements.map((e) => e.element.parent_uid).filter(Boolean), ...takes.values()])
+  return { slabs, takes, replaced: slabs.filter((s) => parents.has(s.uid)), kept: slabs.filter((s) => !parents.has(s.uid)) }
 }
 
 // Is (x, y) on a side of one of these elements?
@@ -208,6 +236,7 @@ export function checkEtabsModel(floor, run, { newerUpload = null } = {}) {
 export function buildEtabsModel(floor, run) {
   const mesh = prepareMesh(floor, run)
   const elements = shapeElements(mesh)
+  const { takes } = split(floor, elements)
   const z = floor.story_elev_z
   const story = floor.story_label
 
@@ -224,7 +253,7 @@ export function buildEtabsModel(floor, run) {
   const loads = []
   for (const e of elements) {
     areas.push({ id: e.name, nodes: e.ids.map((u) => idOfUid.get(u)), section: e.element.section, opening: false,
-      diaphragm: e.diaphragm || '', story, replaces: e.element.parent_uid })
+      diaphragm: e.diaphragm || '', story, replaces: takes.get(e.name) ?? e.element.parent_uid })
     for (const l of e.loads) loads.push({ area: e.name, pattern: l.pattern, dir: loadDir(l.direction), v: l.load_ksi })
   }
 

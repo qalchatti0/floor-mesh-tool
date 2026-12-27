@@ -79,6 +79,49 @@ test('a slab that no element comes from is not replaced', () => {
   expect(buildEtabsModel(floor, run).areas.map((a) => a.replaces)).toEqual(['S1'])
 })
 
+// S1 and a strip S3 cut out of its right end, 5 in wide, both under element 1
+const strip = (change = () => {}) => {
+  const { floor, run } = sample()
+  floor.points.push(pt('7', 115, 0), pt('8', 115, 120), pt('9', 60, 0), pt('10', 60, 120))
+  floor.shells = [
+    { uid: 'S1', section: 'SLAB8', diaphragm: 'D1', vertices: ['1', '7', '8', '6'] },
+    { uid: 'S2', section: 'SLAB10', diaphragm: null, vertices: ['2', '3', '4', '5'] },
+    { uid: 'S3', section: 'SLAB8', diaphragm: 'D1', vertices: ['7', '2', '5', '8'] },
+  ]
+  floor.shell_loads.push({ ...floor.shell_loads[0], shell_uid: 'S3' })
+  run.nodes.push({ local_uid: 7, x: 60, y: 0 }, { local_uid: 8, x: 60, y: 120 })
+  run.elements = [
+    { local_uid: 1, nodes: [7, 2, 5, 8], section: 'SLAB8', parent_uid: 'S1' },
+    { local_uid: 2, nodes: [2, 5, 6, 3], section: 'SLAB10', parent_uid: 'S2' },
+    { local_uid: 3, nodes: [1, 7, 8, 4], section: 'SLAB8', parent_uid: 'S1' },
+  ]
+  change(floor, run)
+  return [checkEtabsModel(floor, run).join(' '), buildEtabsModel(floor, run).areas.map((a) => a.replaces)]
+}
+
+test('a small slab covered by like elements of the slab beside it is replaced by one of them', () => {
+  expect(strip()).toEqual(['', ['S3', 'S2', 'S1']])
+})
+
+test('it is not replaced with another load, section or diaphragm, or when it is covered only in part', () => {
+  for (const change of [
+    (f) => { f.shell_loads[1] = { ...f.shell_loads[1], load_ksi: 0.0004 } },
+    (f) => { f.shells[2].section = 'SLAB10' },
+    (f) => { f.shells[2].diaphragm = 'D2' },
+    (f) => { f.points.find((p) => p.uid === '2').y = -30 },
+  ]) {
+    const [text, replaces] = strip(change)
+    expect(text).toMatch(/lies over slab S3, which no element replaces/)
+    expect(replaces).toEqual(['S1', 'S2', 'S1'])
+  }
+})
+
+test('the last element that names a slab keeps naming it', () => {
+  const [text, replaces] = strip((f, r) => { r.elements.pop() })
+  expect(text).toMatch(/slab S3, which no element replaces/)
+  expect(replaces).toEqual(['S1', 'S2'])
+})
+
 const blocked = (change, options) => {
   const { floor, run } = sample()
   change(floor, run)
