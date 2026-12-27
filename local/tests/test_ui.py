@@ -80,7 +80,7 @@ def test_every_command(served):
         page.wait_for_function("MT.project.settings.auto_tune === false")
         page.check("input[data-opt=O1]")
         assert not page.is_checked("input[data-slab=DummySlab]")      # a dummy slab is not meshed unless ticked in
-        assert "does not take the slab edge tolerance yet" in page.inner_text("#mtSide")
+        assert "does not take the slab edge tolerance yet" not in page.inner_text("#mtSide")      # the engine knows Params.edge_tol since 9e19058
 
         # Run: the recorder and the dummy column are listed first, pre-ticked; nothing runs without the answer
         page.keyboard.press("r")
