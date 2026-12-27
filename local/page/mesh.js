@@ -136,8 +136,9 @@ class Mesh {
     if(this.outer(u).length) return n.every(v => this.users(u, v).length === 1) && this.edgeOk(a, c, this.at(u));
     return !this.mixed(u) || G.segD(this.at(u), a, c).d <= Math.max(this.floor.tol, ON);            /* the line between two thicknesses or loads shifts no more than the slab edge may */
   }
-  drop(u){
-    const n = this.around(u); if(n.length !== 2 || !this.mayDrop(u, n) || this.users(n[0], n[1]).length) return false; const fs = [...this.nf.get(u)].map(id => this.F.get(id));
+  /* keep: elements that were not picked keep their shape, so only a node on a straight line goes */
+  drop(u, keep){
+    const n = this.around(u); if(keep && n.length === 2 && this.nf.get(u).size > 1 && G.segD(this.at(u), this.at(n[0]), this.at(n[1])).d > ON) return false; if(n.length !== 2 || !this.mayDrop(u, n) || this.users(n[0], n[1]).length) return false; const fs = [...this.nf.get(u)].map(id => this.F.get(id));
     if(fs.some(f => new Set(f.r).size < 4)) return false;
     fs.forEach(f => this.ringTo(f, f.r.filter(v => v !== u))); return true;
   }
@@ -275,7 +276,7 @@ class Doc {
   /* ----- the edits ----- */
   deleteLine(L, what = 'Delete line'){
     return this.commit(what, m => { const p = m.planLine(L); if(!p.go.length) return false; let round = 0; p.go.forEach(s => { if(m.users(s[0], s[1]).length && !m.removeSide(s[0], s[1])) round++; });
-      new Set(p.go.flat()).forEach(u => m.nf.has(u) && m.drop(u)); const t = []; if(p.stay.length) t.push(`${p.stay.length} piece${p.stay.length > 1 ? 's stay' : ' stays'} between two thicknesses or loads`);
+      new Set(p.go.flat()).forEach(u => m.nf.has(u) && m.drop(u, what === 'Merge')); const t = []; if(p.stay.length) t.push(`${p.stay.length} piece${p.stay.length > 1 ? 's stay' : ' stays'} between two thicknesses or loads`);
       if(round) t.push(`${round} piece${round > 1 ? 's stay' : ' stays'}: an element would go round another one`); return t.join('. '); });
   }
   merge(ids){ const s = new Set(ids), L = []; this.mesh.topo().e.forEach(x => { if(x.f.length === 2 && x.f[0] !== x.f[1] && s.has(x.f[0].id) && s.has(x.f[1].id)) L.push([x.a, x.b]); }); return L.length ? this.deleteLine(L, 'Merge') : null; }

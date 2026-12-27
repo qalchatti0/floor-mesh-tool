@@ -135,6 +135,26 @@ def test_merge(drawing):
     assert d.flat() == start
 
 
+def test_merge_leaves_the_others_as_they_are(drawing):
+    d = drawing
+    d.key("j")
+    for q in ((125, 125), (375, 125), (125, 375)):         # 3 of the 4 elements round (250, 250)
+        d.click(*q)
+    d.key("Enter")
+    assert d.n() == 10 and (250, 250) in d.nodes()         # it stays the corner of the fourth one
+    assert d.page.evaluate("MT.doc.mesh.faceAt([375, 375]).r.length") == 4
+    print("PASS FB032")
+
+
+def test_esc_drops_the_picks_of_select(drawing):
+    d = drawing
+    d.click(250, 250)
+    assert "1 picked" in d.page.inner_text("#mtPrompt")
+    d.key("Escape")
+    assert "0 picked" in d.page.inner_text("#mtPrompt")
+    print("PASS FB033")
+
+
 def test_delete_line_takes_the_whole_line(drawing):
     d, start = drawing, drawing.flat()
     d.key("e")

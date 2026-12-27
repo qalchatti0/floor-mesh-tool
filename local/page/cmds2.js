@@ -136,7 +136,7 @@ CMD.add('copy', {key:'C', label:'Copy To Floors', tab:'draw', group:'model', sta
     h.onchange = e => { const t = e.target; t.blur(); if(t.id === 'mtCpAlso') CP.also = t.checked; else if(t.dataset.cpf){ t.checked ? CP.on.add(+t.dataset.cpf) : CP.on.delete(+t.dataset.cpf); prompt_(); enterButton(); } }; },
   enterText:() => CP.L && CP.on.size && !CP.busy ? 'Copy' : null, hover(){ over(''); },
   async enter(){ if(CP.busy || !await flush()) return; CP.busy = true; prompt_(); enterButton(); const from = MT.view.floor.story_label, r = await api('copy/to', {floor_id:MT.floorId, targets:[...CP.on], also_delete:CP.also}); CP.busy = false;
-    if(r) say(`Copied ${from} to ${r.done.map(x => x.story_label).join(', ')}`); if(CMD.cur && CMD.cur.id === 'copy') CMD.leave(); }
+    if(r) say(`Copied ${from} to ${r.done.map(x => x.story_label).join(', ')}`); if(CMD.cur && CMD.cur.id === 'copy'){ if(r) CP.on.clear(); CMD.redraw(); } }
 });
 
 /* ---------- what the user deleted, in the sections of the Auto Mesh tab ---------- */

@@ -36,17 +36,19 @@ function monkey(name, src, edits, seed, kinds, stay){
   const xs = [...doc.mesh.xy.values()], box = [Math.min(...xs.map(p => p[0])), Math.min(...xs.map(p => p[1])), Math.max(...xs.map(p => p[0])), Math.max(...xs.map(p => p[1]))], any = () => [box[0] + R() * (box[2] - box[0]), box[1] + R() * (box[3] - box[1])];
   for(let k = 0; k < edits; k++){
     const m = doc.mesh, op = pick(kinds), before = m.area(), rimWas = outline(m), partsWas = parts(m); let r = null, borders = 0; const mix = new Map([...m.nf.keys()].filter(u => m.mixed(u)).map(u => [u, m.around(u).map(v => Math.hypot(m.at(v)[0] - m.at(u)[0], m.at(v)[1] - m.at(u)[1])).reduce((x, y) => x + y, 0)])); const t0 = performance.now();
+    const was = new Map(op === 'J' || op === 'X' || op === 'L' || op === 'l' ? [...m.F.values()].map(f => [f.id, G.area(m.ring(f))]) : []); let mine = [];
     if(op === 'E'){ const s = pick([...m.topo().e.values()]); if(s.f.length === 2) r = doc.deleteLine(m.trace(s.a, s.b)); }
     if(op === 'L') r = doc.drawLine(any(), any());
     if(op === 'l'){ const a = any(); r = doc.drawLine(a, [a[0] + (R() - .5) * 400, a[1] + (R() < .5 ? 0 : (R() - .5) * 400)]); }
     if(op === 'X') r = doc.split(any(), R() < .3);
-    if(op === 'J'){ const f = m.faceAt(any()); if(f){ const ids = [f.id]; f.r.forEach((u, i) => { const s = m.side(u, f.r[(i + 1) % f.r.length]); s.f.forEach(g => { if(R() < .5 && m.same(f, g)) ids.push(g.id); }); }); r = doc.merge(ids); } }
+    if(op === 'J'){ const f = m.faceAt(any()); if(f){ const ids = [f.id]; f.r.forEach((u, i) => { const s = m.side(u, f.r[(i + 1) % f.r.length]); s.f.forEach(g => { if(R() < .5 && m.same(f, g)) ids.push(g.id); }); }); mine = ids; r = doc.merge(ids); } }
     if(op === 'M'){ const u = pick([...m.nf.keys()]), p = m.at(u); r = doc.move('Move node', new Map([[u, m.slide(u, [p[0] + (R() - .5) * 60, p[1] + (R() - .5) * 60])]])); }
     if(op === 'A'){ const u = pick([...m.nf.keys()]), i = R() < .5 ? 0 : 1, mv = new Map(); m.alignPick(u, i, 12).forEach(v => { const q = m.at(v).slice(); q[i] = m.at(u)[i]; mv.set(v, m.slide(v, q)); }); r = doc.move('Align', mv); }
     if(op === 'D'){ const f = pick([...m.F.values()]); if(m.F.size > 20) r = doc.deleteFaces([f.id], R() < .5); }
     if(op === 'U'){ for(let j = Math.floor(R() * 4); j >= 0; j--){ doc.step(-1); undone++; } if(R() < .6) doc.step(1); if(!doc.mesh) { doc.step(1); } }
     const ms = performance.now() - t0; mix.forEach((len, u) => { if(!doc.mesh.nf.has(u)) borders += len / 2; });       /* a dropped node on the line between two thicknesses: at most 12 in high over its two sides */ tot += ms; longest = Math.max(longest, ms); if(r) count[op] = (count[op] || 0) + 1;
     const now = doc.mesh, over = [...now.topo().e.values()].filter(s => s.f.length > 2).length; if(over) why.push(`${k} ${op}: ${over} sides with 3 elements`);
+    if(op === 'J') was.forEach((a, id) => { const f = now.F.get(id); if(!mine.includes(id) && (!f || Math.abs(G.area(now.ring(f)) - a) > 1000)) why.push(`${k} J: element ${id}, not picked, changed its shape`); });
     const small = [...now.F.values()].filter(f => f.r.length < 3 || new Set(f.r).size < 3).length; if(small) why.push(`${k} ${op}: ${small} elements with under 3 nodes`);
     if([...now.xy.keys()].some(u => !now.nf.has(u))) why.push(`${k} ${op}: a node without an element`); if([...now.F.values()].some(f => f.r.some(u => !now.xy.has(u)))) why.push(`${k} ${op}: an element without its node`);
     if(op !== 'U' && op !== 'D'){ const a = now.area(), rim = outline(now) - rimWas; const off = Math.abs(a - before - rim); worst = Math.max(worst, off); if(off > .01) why.push(`${k} ${op}: area ${before.toFixed(2)} -> ${a.toFixed(2)}, the slab edge gives ${rim.toFixed(2)}`);

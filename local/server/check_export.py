@@ -13,6 +13,8 @@ import rings
 import service
 from project import Refused
 
+PLACED = {"slab not meshed": "gaps", "mesh beyond the slab edge": "overhangs"}       # rule lines whose pieces have a place
+
 
 def newer_upload(p, floor_id):
     """The file of a later upload of this level, or None."""
@@ -89,11 +91,25 @@ def check(p, run_id) -> list:
             params = rings.params_of(run.get("params"))
             from app.tune import broken_rules
             broken = broken_rules(m, params)
-        # an element without 4 corners is not measured, so its area would read as slab that is not meshed
         part = any(len(e["nodes"]) != 4 for e in run["elements"])
         for line in broken:
-            if not (part and line.startswith(("area off", "slab not meshed"))):
-                add("rule", line + (" (measured on the finished elements only)" if part else ""))
+            here = pieces(line)
+            for q in here:
+                add("rule", f"{line.split(':')[0]}: {q['area'] / 144:.1f} sq ft, {q['width']:.0f} in wide", (q["x"], q["y"]))
+            if not here:
+                all_ = line.startswith(("area off", *PLACED))          # measured over all elements (rings.coverage)
+                add("rule", line + (" (measured on the finished elements only)" if part and not all_ else ""))
+
+    def pieces(line):
+        """The places of a line about slab without mesh or mesh beyond the slab: the pieces over 100 sq in."""
+        if not line.startswith(tuple(PLACED)):
+            return []
+        from app.slab import prepare
+        p_ = rings.params_of(run.get("params"))
+        uids = {str(u) for u in p_.exclude_column_uids}
+        cols = [c for c in floor.get("plan_columns", []) if str(c["uid"]) not in uids and c.get("section") not in p_.exclude_column_sections]
+        found = rings.coverage(rings.of_run(run), prepare(floor, p_)[0], p_, cols)
+        return [q for q in found[next(v for k, v in PLACED.items() if line.startswith(k))] if q["area"] > 100]
 
     def model():
         for message, at, key in etabs_model.problems(floor, run, newer_upload(p, p.floor_of_run(run_id))):

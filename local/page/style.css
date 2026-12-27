@@ -89,6 +89,7 @@ kbd{font:600 10px "Segoe UI",Arial,sans-serif;border:1px solid currentColor;bord
 .cmdbox .opts{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
 .cmdbox .wide{flex:none}
 .cmdbox .rw{grid-template-columns:104px 1fr 1fr 1fr 18px}
+.cmdbox .rw.tk{grid-template-columns:1fr}
 .mt-btns{display:flex;flex-wrap:wrap;gap:6px;margin:5px 0}
 .mt-list{max-height:220px;overflow:auto;margin:3px 0;padding:0;list-style:none}
 .mt-list li{padding:2px 0;border-bottom:1px solid #eef1f6;overflow-wrap:anywhere}

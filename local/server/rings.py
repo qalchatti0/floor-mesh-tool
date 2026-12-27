@@ -228,6 +228,22 @@ def finished(mesh, floor, rings=None):
     return {new[u]: tuple(mesh["xy"][u]) for u in new}, [[new[u] for u in rings[k]] for k in ids], ids
 
 
+def coverage(mesh, ready, p, cols):
+    """Slab without mesh and mesh beyond the slab, by the engine's measure, over ALL elements (it takes only 4-sided ones itself).
+    ready = the level after slab.prepare. -> outline_match's dict and "area_error"."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    from app import mapping, post, shape_metrics
+    from app.engine import column_key, segment_key
+    cols, segs = sorted(cols, key=column_key), sorted(ready.get("plan_segments", []), key=segment_key)
+    _, domain = mapping._slab_parts(ready, p.exclude_sections, p, cols, segs)
+    target, wall_cores = mapping._target_domain(domain, segs, cols, p), post.find_cores(segs, domain, cols)
+    cells = [Polygon([mesh["xy"][u] for u in f["r"]]) for f in mesh["faces"].values() if len(f["r"]) > 2]
+    om = shape_metrics.outline_match(target, None, None, rim_cores=unary_union([c["poly"] for c in wall_cores]) if wall_cores else None, cells=cells)
+    return {**om, "area_error": sum(c.area for c in cells) / target.area - 1}
+
+
 def measure(mesh, floor, params, off=()):
     """The engine's metrics and notes of the finished elements, and how many places are not finished.
     floor = as sent to the engine (columns, openings, deleted things); off = uids of columns that do not count."""
@@ -243,5 +259,13 @@ def measure(mesh, floor, params, off=()):
         return {"metrics": None, "warnings": [], "finished": 0, "unfinished": todo}
     ready, notes = prepare(floor, p)
     ms, warnings, _, opened = mapping._measure(xy, quads, ready, p, (), off)
+    if len(quads) < len(mesh["faces"]):          # an unfinished element is mesh too, not a hole in it
+        om = coverage(mesh, ready, p, cols)
+        whole_area, gaps, over = p.floor_area or om["slab_area"], om["gaps"], om["overhangs"]
+        ms["metrics"].update(area_error=round(om["area_error"], 6), open_gap=round(om["open_gap"], 1),
+                             outline_gap_pct=round(om["gap_area"] / whole_area * 100, 3), outline_over_pct=round(om["overhang_area"] / whole_area * 100, 3),
+                             outline_widest_in=round(max([g["width"] for g in gaps + over] or [0.0]), 1),
+                             outline_gap_widest_in=round(max([g["width"] for g in gaps if g["area"] > 100] or [0.0]), 1))
+        warnings = [w for w in warnings if not str(w.get("reason", "")).startswith(("slab not meshed", "mesh beyond the slab edge"))]
     return {"metrics": ms["metrics"], "warnings": [*notes, *warnings], "openings": opened, "finished": len(quads), "unfinished": todo,
             "areas": {k: pe["area"] for k, pe in zip(ids, ms["per_element"])}}

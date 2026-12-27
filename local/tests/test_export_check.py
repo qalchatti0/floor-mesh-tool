@@ -273,6 +273,28 @@ def test_check_lines_one_per_place(tmp_path):
     assert len({(l["text"], str(l["at"])) for l in lines}) == len(lines)
 
 
+def test_a_hole_in_the_mesh_has_its_place_beside_triangles(tmp_path):
+    p, fid, rid = project_with_mesh(tmp_path)
+    run = p.run(rid, fid)
+    run.pop("id")
+    xy = {n["local_uid"]: (n["x"], n["y"]) for n in run["nodes"]}
+    gone, cut = run["elements"].pop(), run["elements"].pop(0)
+    a, b, c, d = cut["nodes"]
+    run["elements"] += [{**cut, "nodes": [a, b, c]}, {**cut, "local_uid": 99, "nodes": [a, c, d]}]
+    used = {u for e in run["elements"] for u in e["nodes"]}
+    run["nodes"] = [n for n in run["nodes"] if n["local_uid"] in used]
+    m = rings.measure(rings.of_run({**run, "id": 0}), p.floor(fid), run["params"])["metrics"]
+    size = abs(rings.area([xy[u] for u in gone["nodes"]]))
+    whole = size + sum(abs(rings.area([xy[u] for u in e["nodes"]])) for e in run["elements"])
+    assert abs(m["area_error"] + size / whole) < 1e-3 and abs(m["outline_gap_pct"] - 100 * size / whole) < 0.5       # only the hole, not the triangles
+    run["metrics"] = m
+    run["ringed"] = True
+    holes = [l for l in check_export.check(p, p.add_run(fid, run)) if l["text"].startswith("slab not meshed")]
+    x, y = zip(*(xy[u] for u in gone["nodes"]))
+    assert len(holes) == 1 and min(x) < holes[0]["at"][0] < max(x) and min(y) < holes[0]["at"][1] < max(y)
+    print("PASS FB035")
+
+
 def test_nothing_found_and_a_newer_upload(tmp_path):
     p, fid, rid = project_with_mesh(tmp_path)
     assert check_export.check(p, rid) == []

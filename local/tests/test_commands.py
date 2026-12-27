@@ -274,11 +274,14 @@ def test_copy_to_like_floors(drawing):
     assert "1 floor" in prompt(d)
     d.key("Enter")
     d.said(f"Copied {first} to L2")
+    d.page.wait_for_function("CMD.cur && CMD.cur.id === 'copy'")          # stays on until Esc
+    assert d.page.evaluate("CP.on.size") == 0
     d.page.select_option("#mtFloor", label="L2")
     d.page.wait_for_function("MT.view.floor.story_label === 'L2' && MT.doc.mesh")
     assert d.n() == 13 and (375, 250) in d.nodes() and d.page.evaluate("MT.doc.out.col.length") == 0
     d.key("Control+z")
     assert d.page.evaluate("MT.doc.mesh") is None          # that floor had no mesh before
+    print("PASS FB034")
 
 
 # ---------- Optimize ----------

@@ -32,6 +32,7 @@ function pressEsc(){
   const c = CMD.cur;
   if(c){ if(c.back && c.back()) return CMD.redraw(); return CMD.leave(); }
   if(MT.lineTool){ MT.lineTool = null; return panel(); }
+  const s = active(); if(s && s.back && s.back()) CMD.redraw();                     /* Select without a button: the picks go */
 }
 function initKeys(){
   /* questions of the command line, and letters of the running command, come first */
