@@ -1,16 +1,15 @@
 """export_etabs.py - a stored mesh run -> ETABS import tables (.xlsx). Port of backend/src/export/etabsTables.js.
 
 Same table and column names as the Access export. A mesh node on an existing joint REUSES its ETABS unique name; new
-joints and quads are named FM<run>-P<n> / FM<run>-F<n>. STATUS: written to that format, not yet imported into ETABS.
+joints and elements are named FM<run>-P<n> / FM<run>-F<n>. Elements have any number of corners (local/README.md, "ETABS tables").
+STATUS: written to that format, not yet imported into ETABS.
 """
 from __future__ import annotations
 
 import io
 import math
 
-from jsnum import jsround
-
-MATCH_TOL = 0.01
+from etabs_model import MATCH_TOL, joint_finder, shape
 
 
 def _area(pts):
@@ -29,20 +28,7 @@ def build_etabs_tables(floor, run) -> dict:
     """-> {"tables": {name: {fields, units, rows}}, "reusedJoints", "newJoints"}"""
     story, z = floor["story_label"], floor["story_elev_z"]
     prefix = f"FM{run['id']}-"
-    bucket = {}
-    for p in floor["points"]:
-        if abs(p["z"] - z) > 1e-6:
-            continue
-        bucket.setdefault((jsround(p["x"]), jsround(p["y"])), []).append(p)
-
-    def find(x, y):
-        rx, ry = jsround(x), jsround(y)
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for p in bucket.get((rx + dx, ry + dy), []):
-                    if abs(p["x"] - x) <= MATCH_TOL and abs(p["y"] - y) <= MATCH_TOL:
-                        return p
-        return None
+    find = joint_finder(floor)
 
     names, point_rows, reused = {}, [], 0
     for n in run["nodes"]:
@@ -61,10 +47,20 @@ def build_etabs_tables(floor, run) -> dict:
         loads.setdefault(l["shell_uid"], []).append(l)
     diaphragm = {s["uid"]: s.get("diaphragm") for s in floor["shells"]}
     floor_rows, section_rows, summary_rows, load_rows = [], [], [], []
+    by_uid = {u: (n, None, None) for u, n in xy.items()}
     for e in run["elements"]:
         name, label = f"{prefix}F{e['local_uid']}", f"MF{e['local_uid']}"
-        pts = [xy[k] for k in e["nodes"]]
-        floor_rows.append([name, story, label, *[names[k] for k in e["nodes"]], _perimeter(pts), _area(pts), 1])
+        el = shape({"element": e}, by_uid)
+        if not el["written"]:                    # no area: a line of the check says so
+            continue
+        all_ = e.get("ring") or e["nodes"]       # the stored order: a finished mesh is written as it always was
+        ids = [k for i, k in enumerate(all_) if k != all_[(i + 1) % len(all_)]]
+        pts = [xy[k] for k in ids]
+        for at in range(0, len(ids), 4):         # 4 corners a row; the rows after the first repeat only the name (Order 2, 3 ...)
+            row = [names[k] for k in ids[at:at + 4]]
+            row += [None] * (4 - len(row))
+            floor_rows.append([name, story, label, *row, _perimeter(pts), _area(pts), 1] if not at
+                              else [name, None, None, *row, None, None, at // 4 + 1])
         section_rows.append([story, label, name, e["section"], "Slab"])
         summary_rows.append([story, label, name, e["section"], "Slab", diaphragm.get(e.get("parent_uid")) or None, None])
         for l in loads.get(e.get("parent_uid"), []):
@@ -84,7 +80,8 @@ def build_etabs_tables(floor, run) -> dict:
     }}
 
 
-def build_workbook(floor, run) -> bytes:
+def build_workbook(floor, run, lines=None) -> bytes:
+    """lines = the check (check_export.py); with them the workbook has the sheet "Check"."""
     from openpyxl import Workbook
     from openpyxl.styles import Font
 
@@ -101,6 +98,15 @@ def build_workbook(floor, run) -> bytes:
             ws.append(r)
         for c in ws[2]:
             c.font = Font(bold=True)
+    if lines is not None:
+        ws = wb.create_sheet("Check")
+        ws.append(["kind", "what", "x", "y"])
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        for l in lines:
+            ws.append([l["kind"], l["text"], *(l["at"] or [None, None])])
+        if not lines:
+            ws.append([None, "nothing found"])
     info = wb.create_sheet("README")
     p = run.get("params") or {}
     info.append(["Floor Mesh Tool export"])
@@ -126,6 +132,8 @@ def build_workbook(floor, run) -> bytes:
     if run.get("edits"):
         info.append(["Mesh edits", f"{len(run['edits'])} edit(s) on run #{run.get('source_run_id')}: " + "; ".join(e.get("summary", e.get("op", "")) for e in run["edits"])])
     info.append(["Before importing", "delete the coarse floor objects of this story from the ETABS model; the refined quads replace them."])
+    if lines is not None:
+        info.append(["Check lines", len(lines)])
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
