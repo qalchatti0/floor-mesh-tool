@@ -162,6 +162,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "refused"})
         try:
             body = json.loads(raw or b"{}")
+            if os.environ.get("WDT_NO_EXPLORER") and self.path == "/api/pick":     # tests: never a real Windows dialog
+                return self._json(200, {"path": os.environ.get("WDT_PICK", "")})
+            if os.environ.get("WDT_NO_EXPLORER") and self.path == "/api/open":
+                return self._json(200, {"ok": True, "made": ""})
             if tk_server and self.path in ("/api/pick", "/api/open"):
                 return self._json(200, tk_server.kit_api(self.path, body, PROJECTS))
             route = ROUTES.get(self.path[len("/api/"):]) if self.path.startswith("/api/") else None

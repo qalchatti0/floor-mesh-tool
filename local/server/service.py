@@ -426,7 +426,7 @@ def active_job():
 def last_run_seconds(p: Project, floor_id, auto: bool):
     for rid in reversed(p.run_ids(floor_id)):
         r = p.run(rid, floor_id)
-        if r["auto_tuned"] == bool(auto) and r["status"] == "SUCCEEDED" and "run_seconds" in (r.get("params") or {}):
+        if r.get("auto_tuned") == bool(auto) and r["status"] == "SUCCEEDED" and "run_seconds" in (r.get("params") or {}):
             return r["params"]["run_seconds"]
     return None
 

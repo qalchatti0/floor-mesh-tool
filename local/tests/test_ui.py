@@ -12,12 +12,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 pw = pytest.importorskip("playwright.sync_api")
 
 
+# the newest line of the command line's log, or its prompt line
+SAID = "t => ((document.querySelector('#mtLog').lastElementChild || {}).textContent + '|' + document.getElementById('mtPrompt').textContent).includes(t)"
+
+
 @pytest.fixture()
 def served(tmp_path, monkeypatch):
     import mt_server
     if not os.path.isdir(mt_server.KIT):
         pytest.skip("the shared kit (_ToolKit) is not beside the repository")
     monkeypatch.setattr(mt_server, "PROJECTS", str(tmp_path / "Projects"))
+    monkeypatch.setenv("WDT_NO_EXPLORER", "1")          # no Windows dialog may ever open
+    monkeypatch.setenv("WDT_PICK", "")
     server = mt_server.make_server(0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     data = tmp_path / "files"
@@ -59,12 +65,11 @@ def test_every_command(served):
                 page.screenshot(path=os.path.join(shots, name + ".png"))
 
         def msg(text, timeout=30000):
-            page.wait_for_function("t => document.getElementById('mtMsg').textContent.includes(t)", arg=text, timeout=timeout)
+            page.wait_for_function(SAID, arg=text, timeout=timeout)
 
         # New Project (F4), Import the three files
+        os.environ["WDT_PICK"] = str(tmp / "proj")        # restored by monkeypatch at the end
         page.keyboard.press("F4")
-        page.fill("#mtFolder", str(tmp / "proj"))
-        page.click("#mtOk")
         page.wait_for_function("MT.project && MT.project.name === 'proj'")
         page.keyboard.press("Control+Shift+I")
         for box, name, done in (("mtImpModel", "demo.accdb", "L02:"), ("mtImpP3d", "demo.accdb", "P3D columns"), ("mtImpText", "demo.$et", "opening(s)")):
@@ -84,10 +89,10 @@ def test_every_command(served):
 
         # Run: the recorder and the dummy column are listed first, pre-ticked; nothing runs without the answer
         page.keyboard.press("r")
-        page.wait_for_selector("#mtSusGo")
-        assert page.locator("#mtModal input[data-k]:checked").count() == 2
+        msg("2 column(s) look like recorders or dummies: remove them?")      # one line in the command line, no box
+        assert page.evaluate("MT.run") is None
         shot("suspects")
-        page.click("#mtSusGo")
+        page.keyboard.press("y")
         msg("finished in", 120000)
         page.wait_for_function("MT.run && MT.run.status === 'SUCCEEDED'")
         first = page.evaluate("MT.run.id")
@@ -114,11 +119,9 @@ def test_every_command(served):
         page.check(f"input[data-cmp='{first}']")
         page.check(f"input[data-cmp='{second}']")
         page.wait_for_function("MT.compare !== null")
-        assert "Elements" in page.inner_text("details[data-sec=compare]")
+        assert "Elements" in page.inner_text("[data-sec=compare]")
 
-        # Undo Mesh hides it; History brings it back
-        page.click("#tk-unmesh")
-        assert page.evaluate("MT.run") is None
+        # an older run is picked from Meshes Of This Floor
         page.click(f"tr[data-run='{first}'] td:nth-child(2)")
         page.wait_for_function("id => MT.run && MT.run.id === id", arg=first)
 
@@ -130,11 +133,11 @@ def test_every_command(served):
         page.keyboard.press("Escape")
 
         # copy the mesh to the other level
-        page.select_option("#tk-level", label="L03")
+        page.select_option("#mtFloor", label="L03")
         page.wait_for_function("MT.view.floor.story_label === 'L03'")
         page.click("[data-act=layout]")
         page.wait_for_function("MT.layout !== null")
-        assert "Same layout as L02" in page.inner_text("details[data-sec=copy]")
+        assert "Same layout as L02" in page.inner_text("[data-sec=copy]")
         page.click("[data-act=copy]")
         msg("Mesh copied", 60000)
         assert page.evaluate("MT.run.params.mapping.source_run_id") in (first, second)
@@ -153,15 +156,19 @@ def test_every_command(served):
 
         # delete a run (asks first)
         page.click("[data-del]")
-        page.click(".tkf-y")
+        msg("Delete run #")
+        page.keyboard.press("y")
         page.wait_for_function("n => MT.view.runs.length === n", arg=before - 1)
 
-        # the other pages open and close
-        for key, text in (("Shift+S", "Output Folder"), ("Shift+J", "Settings File"), ("F1", "Steps"), ("?", "Run Mesh")):
+        # Import and Export are tabs with an x; Esc and the x close them
+        for key, name in (("Control+Shift+I", "Import"), ("Control+Shift+E", "Export")):
             page.keyboard.press(key)
-            page.wait_for_function("t => document.getElementById('tkPages').textContent.includes(t)", arg=text)
-            shot("page_" + text.split()[0])
+            page.wait_for_function("t => document.getElementById('mtPage').textContent.includes(t)", arg=name)
+            shot("page_" + name)
             page.keyboard.press("Escape")
+            assert page.is_hidden("#mtPage")
+        page.click("#tab-export .x")
+        assert page.locator("#tab-export").count() == 0 and page.locator("#tab-import").count() == 1
 
         # reopening the folder shows the same project
         page.reload()
@@ -183,20 +190,19 @@ def test_edit_commands_on_the_page(served):
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(url)
         page.wait_for_selector("body[data-ready]")
+        os.environ["WDT_PICK"] = p_.folder
         page.keyboard.press("Control+O")
-        page.fill("#mtFolder", p_.folder)
-        page.click("#mtOk")
         page.wait_for_function("MT.run && MT.run.elements.length === 12")
 
         def msg(text):
-            page.wait_for_function("t => document.getElementById('mtMsg').textContent.includes(t)", arg=text, timeout=30000)
+            page.wait_for_function(SAID, arg=text, timeout=30000)
 
         def click(x, y):                       # a point of the plan, in inches
             at = page.evaluate("([x, y]) => { const s = document.getElementById('mtSvg'), p = s.createSVGPoint(); p.x = x; p.y = -y;"
                                " const q = p.matrixTransform(s.getScreenCTM()); return [q.x, q.y]; }", [x, y])
             page.mouse.click(*at)
 
-        page.keyboard.press("s")
+        page.keyboard.press("x")
         msg("Split: click an element")
         click(375, 260)
         msg("Split: elements 12 → 15")
@@ -206,7 +212,7 @@ def test_edit_commands_on_the_page(served):
         page.keyboard.press("Control+y")
         msg("Redone")
         page.keyboard.press("Escape")
-        page.keyboard.press("m")
+        page.keyboard.press("j")
         click(125, 125)
         click(125, 375)
         msg("2 picked")

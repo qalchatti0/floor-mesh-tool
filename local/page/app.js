@@ -1,11 +1,13 @@
-/* app.js - state, server calls, the bars and the File / Edit menus of the Floor Mesh Tool page. */
+/* app.js - state, server calls, the command line, questions, the project and the runs of the Floor Mesh Tool page. */
 const MT = {
   project:null,                 /* project_view from the server */
   floorId:null, view:null,      /* floor_view of the level shown */
   run:null, edit:null, ticked:[], pending:[], lineTool:null, compareIds:[], compare:null, job:null, layout:null, copyFrom:null,
+  history:{},                   /* the floor's Undo Auto Mesh state */
+  tab:'auto', page:null, pages:[], panel:true, ortho:false, snap:true, show:{thickness:true, loads:true},
   layers:{shells:true, offslab:false, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
-  open:{report:true},           /* side panel sections that are unfolded */
-  defaults:{}, projectsDir:''
+  open:{settings:true, cmd:true},   /* panel sections that are unfolded */
+  ask:null, defaults:{}, projectsDir:''
 };
 const $ = id => document.getElementById(id);
 const esc = s => TK.esc(String(s == null ? '' : s));
@@ -17,36 +19,57 @@ async function api(route, body, quiet){
   if(r && r.error && !quiet){ say(r.error, true); return null; }
   return r;
 }
-function say(text, bad){ const m = $('mtMsg'); m.textContent = text || ''; m.title = text || ''; m.classList.toggle('bad', !!bad); if(bad) TK.toast(text, true); }
-function actions(list){ const a = $('mtAct'); a.innerHTML = ''; (list || []).forEach(([label, fn, id]) => { const b = TK.el('button', {type:'button', cls:'tk-chip', text:label, id:id || null}); b.onclick = fn; a.appendChild(b); }); }
+
+/* ---------- the command line: log (3 lines, scrolls) and one prompt line ---------- */
+function say(text, bad, key){
+  if(!text) return;
+  const log = $('mtLog'), last = log.lastElementChild;
+  const d = key && last && last.dataset.key === key ? last : log.appendChild(document.createElement('div'));
+  d.textContent = text; d.title = text; d.className = bad ? 'bad' : ''; if(key) d.dataset.key = key;
+  while(log.childElementCount > 200) log.firstElementChild.remove();
+  log.scrollTop = log.scrollHeight;
+}
+TK.toast = (msg, bad) => say(msg, bad);
+function prompt_(){
+  const c = CMD.cur;
+  const t = MT.ask ? MT.ask.text + '  Y / N, Esc stays' : MT.page ? 'Esc closes the page'
+    : c ? c.prompt() : !MT.view ? 'No model loaded: File > Import' : MT.tab === 'auto' ? `Run Mesh {R} meshes ${MT.view.floor.story_label}` : 'Press a command key';
+  $('mtPrompt').textContent = 'Command: ' + t; $('mtPrompt').title = t;
+}
+/* a question in the command line: resolves 'y', 'n' or null (Esc) */
+function ask(text){
+  if(MT.ask) MT.ask.done(null);
+  return new Promise(done => { MT.ask = {text, done:v => { MT.ask = null; say(text + '  ' + (v === 'y' ? 'Yes' : v === 'n' ? 'No' : 'Cancelled')); prompt_(); done(v); }}; prompt_(); });
+}
 
 /* ---------- project ---------- */
-async function pickFolder(){ say('A Windows folder dialog is open (it may be behind the browser)'); const r = await api('pick', {kind:'folder', start:(MT.project && MT.project.folder) || MT.projectsDir}); say(''); return r && r.path; }
-async function askFolder(title, ok){
-  return new Promise(done => {
-    const w = modal(`<h3>${esc(title)}</h3><p class="tk-mini">A project is a folder of files.</p><div id="mtPick"></div><div class="mt-btns"><button class="tk-b on" id="mtOk">${esc(ok)}</button><button class="tk-b" id="mtNo">Cancel</button></div>`);
-    const pb = TK.pathBox({kind:'folder', id:'mtFolder', value:''}); w.querySelector('#mtPick').appendChild(pb);
-    const fin = v => { closeModal(); done(v); };
-    w.querySelector('#mtOk').onclick = () => fin(pb.input.value.trim()); w.querySelector('#mtNo').onclick = () => fin(''); w.tkCancel = () => fin('');
-    pb.input.addEventListener('keydown', e => { if(e.key === 'Enter') fin(pb.input.value.trim()); }); pb.input.focus();
-  });
+function busy(){ if(!(MT.job && MT.job.state === 'RUNNING')) return false; say(MT.job.story_label + ' is still being meshed. Wait for it or cancel it first.', true); return true; }
+async function pickPath(kind, types){
+  say('A Windows dialog is open (it may be behind the browser)');
+  const r = await api('pick', {kind, types, start:(MT.project && MT.project.folder) || MT.projectsDir});
+  if(!r) return ''; if(!r.path) say('Cancelled'); return r.path || '';
 }
-function modal(html){ closeModal(); const m = TK.el('div', {cls:'mt-modal', id:'mtModal'}); m.innerHTML = '<div>' + html + '</div>'; document.body.appendChild(m); return m; }
-function closeModal(){ const m = $('mtModal'); if(m) m.remove(); }
-async function newProject(){ const f = await askFolder('New Project', 'Create'); if(!f) return; const v = await api('project/new', {folder:f}); if(v) await setProject(v); }
-async function openProject(){ const f = await askFolder('Open Project', 'Open'); if(!f) return; const v = await api('project/open', {folder:f}); if(v) await setProject(v); }
+async function newProject(){
+  if(busy()) return;
+  const f = await pickPath('folder'); if(!f) return; const v = await api('project/new', {folder:f}); if(v) await setProject(v);
+}
+async function openProject(){
+  if(busy()) return;
+  const f = await pickPath('folder'); if(!f) return; const v = await api('project/open', {folder:f}); if(v) await setProject(v);
+}
 async function setProject(v){
-  MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
-  TK.chrome.sub(v.name + ' · ' + v.folder);
+  CMD.leave();
+  MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.history = {}; MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
+  showName();
   fillLevels();
   if(v.floors.length) await showFloor(v.floors[0].id); else render(true);
 }
-async function refreshProject(){ const v = await api('project/view'); if(!v) return false; MT.project = v; fillLevels(); return true; }
+function showName(){ const p = MT.project; $('mtProj').textContent = p ? p.name : ''; $('mtProj').title = p ? p.folder : ''; }
+async function refreshProject(){ const v = await api('project/view'); if(!v) return false; MT.project = v; showName(); fillLevels(); return true; }
 function fillLevels(){
-  const s = TK.chrome.item('level'); if(!s) return; s.innerHTML = '';
+  const s = $('mtFloor'); s.innerHTML = '';
   const fl = (MT.project && MT.project.floors) || [];
-  if(!fl.length){ s.appendChild(new Option('no level loaded', '')); s.disabled = true; return; }
-  s.disabled = false;
+  if(!fl.length){ s.appendChild(new Option('no floor', '')); return; }
   fl.forEach(f => { const twice = fl.filter(g => g.story_label === f.story_label).length > 1;
     s.appendChild(new Option(f.story_label + (twice ? ' (' + f.source_filename + ')' : ''), f.id)); });
   if(MT.floorId != null) s.value = MT.floorId;
@@ -56,13 +79,13 @@ async function showFloor(id, keepRun){
   const same = MT.floorId === +id;
   const v = await api('floor/view', {floor_id:+id}); if(!v) return;
   MT.floorId = +id; MT.view = v;
-  if(!same){ stopEdit(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; MT.run = null;
+  if(!same){ CMD.leave(); MT.ticked = defaultTicks(v.opening_list); MT.pending = []; MT.compare = null; MT.compareIds = []; MT.layout = null; MT.copyFrom = null; MT.lineTool = null; MT.run = null;
     const ok = v.runs.find(r => r.status === 'SUCCEEDED'); if(ok) await loadRun(ok.id); }
-  else if(keepRun != null) await loadRun(keepRun);
+  else if(keepRun !== undefined) await loadRun(keepRun);
   fillLevels(); render(!same);
 }
 async function loadRun(id){ if(id == null){ MT.run = null; return; } const r = await api('run/show', {run_id:id}); MT.run = r ? r.run : null; }
-async function showRun(id){ stopEdit(); await loadRun(id); render(); }
+async function showRun(id){ CMD.leave(); await loadRun(id); render(); }
 
 /* ---------- the run ---------- */
 function source(){ const v = MT.view, s = MT.project.settings.column_source;
@@ -71,53 +94,54 @@ function lineEdits(){ return [...((MT.run && MT.run.line_edits) || []), ...MT.pe
 async function setSetting(changes){ const r = await api('settings/set', {changes}); if(!r) return false; MT.project.settings = r.settings; return true; }
 
 async function runMesh(){
-  if(!MT.view) return say('Open a project and load a model first', true);
-  stopEdit();
-  if(MT.job && MT.job.state === 'RUNNING') return say(MT.job.story_label + ' is still being meshed. Wait for it or cancel it first.', true);
+  if(!MT.view) return say('Load a model first: File > Import', true);
+  CMD.leave();
+  if(busy()) return;
   const edits = lineEdits(), v = MT.view;
   const request = {column_source:source(), openings:MT.ticked, opening_list_id:v.opening_list ? v.opening_list.id : null, line_edits:edits,
     parent_run_id:edits.length && MT.run ? MT.run.id : null};
   const r = await api('run/start', {floor_id:MT.floorId, request}, true);
   if(!r) return;
-  if(r.suspects) return askSuspects(r.suspects, async () => runMesh());
+  if(r.suspects) return askSuspects(r.suspects, runMesh);
   if(r.error) return say(r.error, true);
-  MT.job = r.job; MT.sent = MT.pending.slice(); watchJob();
+  MT.job = r.job; MT.sent = MT.pending.slice(); render(); watchJob();
 }
-/* columns that look like recorders or dummies: listed, advised for removal, one tick box each. Nothing is removed without this answer. */
-function askSuspects(list, then, goText){
-  const rows = list.map(c => `<tr><td><input type="checkbox" data-k="${esc(c.key)}" ${c.remove === false ? '' : 'checked'}></td><td>${esc(c.label || c.uid)}</td><td>${esc(c.section || '-')}</td><td>${c.x.toFixed(0)}, ${c.y.toFixed(0)}</td></tr>`).join('');
-  const w = modal(`<h3>${list.length} Column(s) Look Like Recorders Or Dummies</h3><p>Their section or label holds DriftRecorder or Dummy. They are not real columns: <b>remove them from the mesh</b> (advised). Untick one to keep it as a mesh node.</p>
-    <table class="mt-tbl"><tr><th>Remove</th><th>Column</th><th>Section</th><th>x, y (in)</th></tr>${rows}</table>
-    <div class="mt-btns"><button class="tk-b on" id="mtSusGo">${goText || 'Run With These Choices'}</button><button class="tk-b" id="mtSusNo">Cancel</button></div>`);
-  w.querySelector('#mtSusNo').onclick = closeModal; w.tkCancel = closeModal;
-  w.querySelector('#mtSusGo').onclick = async () => { const ch = {}; w.querySelectorAll('input[data-k]').forEach(i => ch[i.dataset.k] = i.checked); closeModal();
-    if(await setSetting({column_choices:ch})) await then(); };
+/* columns that look like recorders or dummies: one question, before the first run. Nothing is removed without this answer. */
+async function askSuspects(list, then){
+  const open = list.filter(c => c.remove == null);
+  const a = await ask(`${open.length} column(s) look like recorders or dummies: remove them?`);
+  if(!a) return;
+  const ch = {}; open.forEach(c => ch[c.key] = a === 'y');
+  if(await setSetting({column_choices:ch})){ render(); await then(); }
 }
+function progress(j){ return `Meshing ${j.story_label}… ${clock(j.elapsed_s)}${j.last_seconds ? ' (last time ' + clock(j.last_seconds) + ')' : ''}${j.auto_tune ? ' · searching the density' : ''}`; }
 async function watchJob(){
   const tick = async () => {
-    const r = await TK.api('/api/run/job', {id:MT.job.id}); if(!r || !r.job) { say((r && r.error) || 'the server does not answer', true); MT.job = null; return bars(); }
+    const r = await TK.api('/api/run/job', {id:MT.job.id, project:MT.project && MT.project.folder}); if(!r || !r.job) { say((r && r.error) || 'the server does not answer', true); MT.job = null; return render(); }
     MT.job = r.job; const j = r.job;
-    if(j.state === 'RUNNING'){ say(`Meshing ${j.story_label}… ${clock(j.elapsed_s)}${j.last_seconds ? ' (last time ' + clock(j.last_seconds) + ')' : ''}${j.auto_tune ? ' · searching the density' : ''}`);
-      actions([['Cancel Run', cancelRun, 'mtCancel']]); bars(); return setTimeout(tick, 500); }
-    actions([]); MT.job = null;
-    if(j.state === 'CANCELLED') say(`Run of ${j.story_label} cancelled: nothing was stored.`);
-    else if(j.state === 'FAILED') say(j.error, true);
-    else { say(`${j.story_label}: run #${j.run_id} finished in ${clock(j.elapsed_s)}.`);
+    if(j.state === 'RUNNING'){ say(progress(j), false, 'job'); const p = $('mtProg'); if(p) p.textContent = clock(j.elapsed_s) + ' · Stop'; return setTimeout(tick, 500); }
+    MT.job = null;
+    if(j.state === 'CANCELLED') say(`Run of ${j.story_label} cancelled: nothing was stored.`, false, 'job');
+    else if(j.state === 'FAILED') say(j.error, true, 'job');
+    else { say(`${j.story_label}: run #${j.run_id} finished in ${clock(j.elapsed_s)}.`, false, 'job');
       if(j.floor_id === MT.floorId){ MT.pending = MT.pending.filter(e => !(MT.sent || []).includes(e)); await showFloor(MT.floorId, j.run_id); } await refreshProject(); }
-    bars();
+    render();
   };
   tick();
 }
 async function cancelRun(){ if(MT.job) await api('run/cancel', {id:MT.job.id}); }
-function undoMesh(){ stopEdit(); MT.run = null; MT.pending = []; MT.compare = null; render(); say('Mesh hidden. The runs stay in History.'); }
 
-/* ---------- bars ---------- */
-function bars(){
-  const has = !!MT.view, running = !!(MT.job && MT.job.state === 'RUNNING'), ok = !!(MT.run && MT.run.status === 'SUCCEEDED');
-  TK.chrome.set('run', {disabled:!has || running}); TK.chrome.set('cancel', {disabled:!running});
-  TK.chrome.set('unmesh', {disabled:!MT.run}); TK.chrome.set('export2', {disabled:!ok});
-  TK.chrome.set('align', {disabled:!ok || running}); TK.chrome.set('split', {disabled:!ok || running}); TK.chrome.set('merge', {disabled:!ok || running});
-  TK.chrome.set('undoedit', {disabled:!ok || !MT.run.can_undo}); TK.chrome.set('redoedit', {disabled:!ok || !MT.run.can_redo});
-  TK.chrome.set('loadmodel', {disabled:!MT.project}); TK.chrome.set('loadp3d', {disabled:!MT.project}); TK.chrome.set('loadtext', {disabled:!MT.project});
+/* ---------- copy from another level, delete a run ---------- */
+async function copyMesh(from){
+  say('Copying the mesh…'); const r = await api('copy/run', {floor_id:MT.floorId, source_run_id:from}, true);
+  if(!r) return; if(r.suspects) return askSuspects(r.suspects, () => copyMesh(from));
+  if(r.error){ say(r.error, true); if(r.mapping){ MT.layout = Object.assign({same:false, source_story:'the source level'}, r.mapping); panel(); } return; }
+  await showFloor(MT.floorId, r.run.id); say(`Mesh copied: run #${r.run.id}.`);
 }
-function render(fit){ plan(fit); panel(); bars(); }
+async function deleteRun(id){
+  if(await ask(`Delete run #${id}?`) !== 'y') return;
+  if(!await api('run/delete', {run_id:id})) return;
+  const keep = MT.run && MT.run.id !== id ? MT.run.id : null; if(!keep) MT.run = null;
+  MT.compare = null; MT.compareIds = MT.compareIds.filter(x => x !== id); await showFloor(MT.floorId, keep); say(`Run #${id} deleted.`);
+}
+function render(fit){ plan(fit); panel(); bars(); prompt_(); }

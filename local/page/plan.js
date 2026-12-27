@@ -1,4 +1,5 @@
-/* plan.js - the drawing: slab, openings, walls, beams, columns, mesh, line edits. World units are inches; SVG y is down, so y is negated. */
+/* plan.js - the drawing: slab, openings, walls, beams, columns, mesh, line edits. World units are inches; SVG y is down, so y is negated.
+   One element for both tabs: the same zoom, never moved. */
 const PALETTE = ['#cfe3f7','#f7e0c8','#d6f0d2','#efd5ef','#f5f0c4','#d3ecec','#f2d4d4','#e0dcf5'];
 const isDummy = s => /dummy/i.test(s || '');
 /* the slab types of this level that are not meshed: unticked ones, and every Dummy type not ticked in (as the server does it) */
@@ -20,21 +21,19 @@ function dummyOnly(floor){
     return inside; };
   return c => gone.some(o => on(o, c)) && !kept.some(o => on(o, c));
 }
-function sectionColour(s){ let h = 0; for(const c of String(s || '')) h = (h*31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
-let cad = null;
-const LAYERS = [['shells','Slab'],['offslab','Slab Not Meshed'],['openings','Openings'],['walls','Walls'],['beams','Beams'],['columns','Columns'],['leftout','Left Out'],['mesh','Mesh']];
-
-function layerBar(){
-  const b = $('mtLayers'); b.innerHTML = '';
-  LAYERS.forEach(([k, label]) => { const l = TK.el('label'); const i = TK.el('input', {type:'checkbox', id:'mtL_' + k}); i.checked = MT.layers[k];
-    i.onchange = () => { i.blur(); MT.layers[k] = i.checked; plan(); }; l.appendChild(i); l.appendChild(TK.el('span', {text:label})); b.appendChild(l); });
-  b.appendChild(TK.el('span', {cls:'tk-zoomchip', id:'mtZoom', text:'100%'}));
+function pick_(s){ let h = 0; for(const c of String(s || '')) h = (h*31 + c.charCodeAt(0)) >>> 0; return PALETTE[h % PALETTE.length]; }
+/* Loads: the slabs whose loads differ from the most common set of the floor are hatched */
+function loadAreas(f){
+  const by = {}; (f.shell_loads || []).forEach(l => (by[l.shell_uid] = by[l.shell_uid] || []).push(JSON.stringify([l.pattern, l.load_ksi, l.direction])));
+  const sig = f.shells.map(s => (by[s.uid] || []).sort().join()), n = {}; sig.forEach(k => n[k] = (n[k] || 0) + 1);
+  const usual = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  return f.shells.filter((s, i) => sig[i] !== usual);
 }
+let cad = null;
 function extents(){ const b = MT.view && MT.view.floor.bbox; return b ? {x:b.x_min, y:-b.y_max, w:b.x_max - b.x_min, h:b.y_max - b.y_min} : {x:0, y:0, w:100, h:100}; }
 function initPlan(){
-  layerBar();
-  cad = TK.CadView($('mtView'), {svg:$('mtSvg'), extents, zoomChip:$('mtZoom'), onHover:(w, e) => { $('mtStatus').textContent = hoverText(w, e); return null; }});
-  $('mtSvg').addEventListener('click', planClick);
+  cad = TK.CadView($('mtView'), {svg:$('mtSvg'), extents, status:{set textContent(t){ say(t); }}, onHover:(w, e) => { $('mtAt').textContent = hoverText(w, e); return null; }});
+  initPointer();
 }
 function hoverText(w, e){
   const t = e.target, at = `x ${w.x.toFixed(1)}, y ${(-w.y).toFixed(1)} in`;
@@ -42,14 +41,21 @@ function hoverText(w, e){
   return at;
 }
 const P = (x, y) => `${x},${-y}`;
+function meshName(){
+  const v = MT.view; if(!v) return 'No model loaded: File > Import';
+  const r = MT.run;
+  return `Floor Plan ${v.floor.story_label}: ` + (!r ? 'slab as in the model' : `Mesh #${r.id}${r.kind === 'EDIT' ? ', edited by you' : ''}`);
+}
 function plan(fit){
   const svg = $('mtSvg'), v = MT.view;
-  $('mtEmpty').innerHTML = v ? '' : (MT.project ? 'Load a model: <b>Import</b> (ETABS .accdb export).' : 'Open or create a project: <b>Project</b> group above.');
+  $('mtName').textContent = meshName();
   if(!v){ svg.innerHTML = ''; return; }
   const f = v.floor, run = MT.run, on = MT.layers, L = [];
   const at = {}; f.points.forEach(p => at[p.uid] = p);
-  const off = slabsLeftOut(f);
-  if(on.shells) f.shells.forEach(s => (off.has(s.section) && !on.offslab) || L.push(`<polygon class="slab${off.has(s.section) ? ' off' : ''}" style="fill:${sectionColour(s.section)}" points="${s.vertices.map(u => P(at[u].x, at[u].y)).join(' ')}" data-tip="${esc('Slab ' + (s.label || s.uid) + ' · ' + (s.section || 'no section') + (s.diaphragm ? ' · ' + s.diaphragm : '') + (off.has(s.section) ? ' · not meshed' : ''))}"/>`));
+  const off = slabsLeftOut(f), thick = {}; (f.slab_props || []).forEach(s => thick[s.section] = s.thickness_in);
+  L.push('<defs><pattern id="mtHatch" width="24" height="24" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="24" stroke="#55606e" stroke-width="2.5"/></pattern></defs>');
+  if(on.shells) f.shells.forEach(s => (off.has(s.section) && !on.offslab) || L.push(`<polygon class="slab${off.has(s.section) ? ' off' : ''}" style="fill:${MT.show.thickness ? pick_(thick[s.section] != null ? 't' + thick[s.section] : s.section) : '#eef2f8'}" points="${s.vertices.map(u => P(at[u].x, at[u].y)).join(' ')}" data-tip="${esc('Slab ' + (s.label || s.uid) + ' · ' + (s.section || 'no section') + (thick[s.section] != null ? ' · ' + thick[s.section] + ' in' : '') + (s.diaphragm ? ' · ' + s.diaphragm : '') + (off.has(s.section) ? ' · not meshed' : ''))}"/>`));
+  if(MT.show.loads && on.shells) loadAreas(f).forEach(s => off.has(s.section) || L.push(`<polygon class="loadarea" points="${s.vertices.map(u => P(at[u].x, at[u].y)).join(' ')}"/>`));
   if(on.openings && v.opening_list) v.opening_list.openings.forEach(o => L.push(`<polygon class="op${MT.ticked.includes(o.uid) ? ' cut' : ''}" data-op="${esc(o.uid)}" points="${o.vertices.map(p => P(p[0], p[1])).join(' ')}" data-tip="${esc('Opening ' + o.uid + (MT.ticked.includes(o.uid) ? ' · cut out' : ' · not cut') + ' (click to change)')}"/>`));
   if(on.mesh && run && run.nodes.length){ const xy = {}; run.nodes.forEach(n => xy[n.local_uid] = n);
     L.push(`<path class="mesh" d="${run.elements.map(e => 'M' + e.nodes.map(k => P(xy[k].x, xy[k].y)).join('L') + 'Z').join('')}"/>`); }
@@ -69,12 +75,40 @@ function plan(fit){
   svg.innerHTML = L.join('');
   if(fit) requestAnimationFrame(() => cad.fit()); else cad.apply();
 }
-function planClick(e){
+function toggleOpening(uid){ MT.ticked = MT.ticked.includes(uid) ? MT.ticked.filter(u => u !== uid) : [...MT.ticked, uid]; plan(); panel(); }
+
+/* ---------- the pointer on the plan ----------
+   The command gets w = model inches, y up. A drag begins only after 4 px. hover / move at most once per frame.
+   Wheel zooms, middle drag and Space drag pan, always (cadview). Right-click never opens the browser menu. */
+const MOUSE = {down:null, spaceUsed:false, space:false, frame:0, last:null};
+const world = ev => { const w = cad.toWorld(ev.clientX, ev.clientY); return {x:w.x, y:-w.y}; };
+function initPointer(){
+  const v = $('mtView');
+  v.addEventListener('contextmenu', ev => ev.preventDefault());
+  v.addEventListener('pointerdown', ev => {
+    if(MOUSE.space){ MOUSE.spaceUsed = true; return; }
+    if(ev.button !== 0) return;
+    MOUSE.down = {x:ev.clientX, y:ev.clientY, w:world(ev), moved:false, mine:false, target:ev.target};
+    if(CMD.cur && CMD.cur.down && CMD.cur.down(world(ev), ev) === true){ MOUSE.down.mine = true; ev.stopImmediatePropagation(); ev.preventDefault(); v.setPointerCapture(ev.pointerId); }
+  }, true);
+  v.addEventListener('pointerdown', ev => { if(ev.button === 2 && CMD.cur && !(CMD.cur.right && CMD.cur.right(world(ev), ev) === true)) CMD.leave(); });
+  v.addEventListener('pointermove', ev => {
+    const d = MOUSE.down; if(d && !d.moved && Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4) d.moved = true;
+    MOUSE.last = ev;
+    if(!MOUSE.frame) MOUSE.frame = requestAnimationFrame(() => { MOUSE.frame = 0; const e = MOUSE.last, c = CMD.cur; if(!c) return;
+      if(MOUSE.down && MOUSE.down.mine){ if(MOUSE.down.moved && c.move) c.move(world(e), e); } else if(c.hover) c.hover(world(e), e); });
+  });
+  v.addEventListener('pointerup', ev => {
+    const d = MOUSE.down; if(!d || ev.button !== 0) return; MOUSE.down = null;
+    if(d.mine && d.moved){ if(CMD.cur && CMD.cur.up) CMD.cur.up(world(ev), ev); return; }
+    if(!d.moved) planClick(ev, d.target);
+  });
+}
+function planClick(ev, target){
   if(!MT.view) return;
-  const w = cad.toWorld(e.clientX, e.clientY);
-  if(MT.edit) return editClick(w);
-  if(MT.lineTool){ const t = MT.lineTool; MT.pending.push({axis:t.axis, edit_type:t.type, coordinate:Math.round((t.axis === 'X' ? w.x : -w.y)*10)/10}); plan(); panel(); return; }
-  const op = e.target.dataset && e.target.dataset.op;
+  const w = world(ev), c = CMD.cur;
+  if(c){ if(c.click) c.click(w, ev); return; }
+  if(MT.lineTool){ const t = MT.lineTool; MT.pending.push({axis:t.axis, edit_type:t.type, coordinate:Math.round((t.axis === 'X' ? w.x : w.y)*10)/10}); plan(); panel(); return; }
+  const op = target && target.dataset && target.dataset.op;
   if(op) toggleOpening(op);
 }
-function toggleOpening(uid){ MT.ticked = MT.ticked.includes(uid) ? MT.ticked.filter(u => u !== uid) : [...MT.ticked, uid]; plan(); panel(); }

@@ -1,24 +1,48 @@
-/* start.js - build the bars and open the last project. */
+/* start.js - build the command row, the keys and menus, and open the last project. */
+const GROUPS = {auto:[['Mesh', ['run', 'undomesh']], ['Before meshing', ['delete']]],
+  draw:[['Nodes', ['select', 'align', 'move']], ['Lines', ['line', 'delline']], ['Elements', ['split', 'merge', 'even']], ['Model', ['delete', 'copy']]]};
+const BAR = {run:['Run Mesh', 'R', () => runMesh()], undomesh:['Undo Auto Mesh', '', () => undoAutoMesh()]};
+function buildBar(){
+  const bar = $('mtBar');
+  Object.entries(GROUPS).forEach(([tab, groups]) => groups.forEach(([name, ids]) => {
+    const g = E2('span', {cls:'mt-gp', 'data-tab':tab}); g.appendChild(E2('em', {text:name.toUpperCase()}));
+    ids.forEach(id => { const c = BAR[id] ? {label:BAR[id][0], key:BAR[id][1]} : CMD.all[id];
+      /* each command once per tab; Delete stands in both */
+      const short = {select:'Select', split:'Split', merge:'Merge', copy:'Copy To Floors'}[id] || c.label;
+      const b = E2('button', {type:'button', id:`cmd-${tab === 'auto' && id === 'delete' ? 'delete-auto' : id}`, 'data-cmd':id}); b.innerHTML = esc(short) + (c.key ? `<kbd>${c.key}</kbd>` : '');
+      b.onclick = () => { b.blur(); BAR[id] ? BAR[id][2]() : CMD.start(id); }; g.appendChild(b); });
+    bar.appendChild(g); }));
+  $('mtFloor').onchange = e => { const v = e.target.value; e.target.blur(); if(v) showFloor(+v); };
+}
+/* state changes colour only: a button that cannot act now stays, and a press says why */
+function bars(){
+  const ok = CMD.meshOk(), busy_ = !!(MT.job && MT.job.state === 'RUNNING');
+  $('mtBar').querySelectorAll('.mt-gp').forEach(g => g.hidden = g.dataset.tab !== MT.tab);
+  $('mtBar').querySelectorAll('button').forEach(b => {
+    const id = b.dataset.cmd, c = CMD.all[id];
+    b.classList.toggle('on', !!CMD.cur && CMD.cur.id === id);
+    b.classList.toggle('dim', id === 'run' ? !MT.view || busy_ : id === 'undomesh' ? !MT.history.can_undo : !c.before && !ok);
+  });
+  const lay = $('mtLay');
+  if(!lay.childElementCount) [['thickness', 'Thickness'], ['loads', 'Loads'], ['ortho', 'Ortho', 'F8'], ['snap', 'Snap', 'F3']].forEach(([k, n, key]) => {
+    const b = E2('button', {type:'button', id:'mt-' + k}); b.innerHTML = n + (key ? `<kbd>${key}</kbd>` : '');
+    b.onclick = () => { b.blur(); if(key){ MT[k] = !MT[k]; say(`${n} ${MT[k] ? 'on' : 'off'}`); } else { MT.show[k] = !MT.show[k]; plan(); } bars(); }; lay.appendChild(b); });
+  $('mt-thickness').classList.toggle('on', MT.show.thickness); $('mt-loads').classList.toggle('on', MT.show.loads);
+  ['ortho', 'snap'].forEach(k => { $('mt-' + k).classList.toggle('on', MT[k]); $('mt-' + k).hidden = MT.tab !== 'draw'; });
+  tabs();
+}
 (async function(){
-  TK.chrome.build({mount:document.body, main:$('mtMain'), title:'Floor Mesh Tool', sub:'no project open',
-    common:{project:{page:'project'}, json:{page:'json'}, import:{page:'import'}, export:{page:'export'}, guide:{page:'guide'}, keys:{page:'keys'}},
-    bar2:[{id:'menus', label:'', items:[{id:'menuhost', type:'html', html:''}]},
-      {id:'proj', label:'Project', items:[{id:'newp', label:'New Project', key:'F4', fn:() => newProject()}, {id:'openp', label:'Open Project', key:'Ctrl+O', fn:() => openProject()}]},
-      {id:'lev', label:'Level', items:[{id:'level', type:'select', options:[{value:'', label:'no level loaded'}], fn:v => { if(v) { TK.chrome.closePage(); showFloor(+v); } }}]},
-      {id:'load', label:'Load', items:[{id:'loadmodel', label:'Model', fn:() => TK.chrome.openPage('import')}, {id:'loadp3d', label:'P3D Columns', fn:() => TK.chrome.openPage('import')}, {id:'loadtext', label:'Openings', fn:() => TK.chrome.openPage('import')}]}],
-    bar3:[{id:'mesh', label:'Mesh', items:[{id:'run', label:'Run Mesh', key:'R', cls:'run', fn:() => { TK.chrome.closePage(); runMesh(); }}, {id:'cancel', label:'Cancel Run', fn:() => cancelRun()},
-      {id:'unmesh', label:'Undo Mesh', fn:() => undoMesh()}, {id:'export2', label:'Export Tables', fn:() => TK.chrome.openPage('export')}]},
-      {id:'edits', label:'Edit Mesh', items:[{id:'align', label:'Align', key:'A', fn:() => startEdit('align')}, {id:'split', label:'Split', key:'S', fn:() => startEdit('split')},
-        {id:'merge', label:'Merge', key:'M', fn:() => startEdit('merge')}, {id:'undoedit', label:'Undo Edit', key:'Ctrl+Z', fn:() => editStep(-1)}, {id:'redoedit', label:'Redo Edit', key:'Ctrl+Y', fn:() => editStep(1)}]}]});
-  const host = TK.chrome.item('menuhost');
-  host.appendChild(TKFile.menus({file:{import:() => TK.chrome.openPage('import'), export:() => TK.chrome.openPage('export')}, edit:{undo:() => editStep(-1), redo:() => editStep(1)}}));
-  TKFile.install({name:() => '', dir:() => '', setDir:() => {}, dirty:() => false, open:() => openProject(), newProject:() => newProject(), toast:(m, bad) => TK.toast(m, bad)});
+  buildBar();
+  $('mtMenus').appendChild(TKFile.menus({
+    file:{import:() => openPage('import'), export:() => openPage('export')},
+    edit:{select:() => CMD.start('select'), del:() => CMD.start('delete'), undo:() => CMD.start('undo'), redo:() => CMD.start('redo')}}));
+  /* dirty() false: unsaved work is asked about in the command line, never in a box (newProject) */
+  TKFile.install({name:() => '', dir:() => '', setDir:() => {}, dirty:() => false, open:() => openProject(), newProject:() => newProject(),
+    toast:(m, bad) => { if(!/^New project/.test(m)) say(m, bad); }});
+  $('mtMenus').querySelectorAll('.tkm-m').forEach(m => m.id = 'tkm-m-' + m.dataset.menu);
   TKPop.install({drawings:'#mtView'});
-  TK.chrome.page('project', projectPage()).page('json', jsonPage()).page('import', importPage()).page('export', exportPage()).page('guide', guidePage()).page('keys', TK.pages.keys());
-  initPlan(); initPanel(); initEditDrag();
-  TK.keys.bind('Enter', () => MT.edit ? editAccept() : false, {show:false});
-  TK.keys.bind('Q', () => MT.edit ? editDiscard() : false, {show:false});
-  TK.keys.bind('Escape', () => { if(MT.edit){ stopEdit(); render(); return; } const m = $('mtModal'); if(m){ m.tkCancel ? m.tkCancel() : closeModal(); return; } if(MT.lineTool){ MT.lineTool = null; panel(); return; } return false; }, {show:false, field:true});
+  initPlan(); initPanel(); initKeys();
+  render();
   const s = await TK.api('/api/state', {});
   if(!s || s.error) return say((s && s.error) || 'The server does not answer: start the tool from its .bat.', true);
   MT.defaults = s.defaults; MT.projectsDir = s.projects_dir;
