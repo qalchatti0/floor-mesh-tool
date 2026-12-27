@@ -86,7 +86,7 @@ form.auth button { margin-top: 12px; }
 .error-inline { color: #b03030; font-size: 13px; margin: 6px 0; }
 .ok-inline { color: #1f7a3a; font-size: 13px; margin: 6px 0; }
 .small { font-size: 12px; }
-.wrap { word-break: break-all; }
+.wrap { overflow-wrap: anywhere; }
 td.warn, .warn { color: #b03030; }
 table.list { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.list th, table.list td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eceef2; }

@@ -5,12 +5,12 @@
 // (pydantic MeshParams) enforce; the form only warns early.
 // ---------------------------------------------------------------------------
 export const DEFAULT_PARAMS = {
-  target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, opening_snap: 0, exclude_drift: true,
-  mesh_core_slab: true, edge_max_side: 565, min_strip: 200,
+  target_size: 400, snap_tol: 150, wall_snap_tol: 40, opening_growth: 0, opening_snap: 60, exclude_drift: true,
+  mesh_core_slab: true, edge_max_side: 565, min_strip: 200, edge_tol: 12,
 }
 
 // [min, max] of each numeric user setting
-export const LIMITS = { opening_growth: [0, 20], opening_snap: [0, 60], edge_max_side: [300, 1000], min_strip: [50, 400] }
+export const LIMITS = { opening_growth: [0, 20], opening_snap: [0, 60], edge_max_side: [300, 1000], min_strip: [50, 400], edge_tol: [0, 120] }
 
 // true when the field holds a number inside its range (an empty field is not)
 export function inRange(value, key) {
@@ -21,7 +21,9 @@ export function inRange(value, key) {
 }
 
 // the params part of the "Run mesh" request
-export function runParams(params, lineEdits) {
+// leftOut = { sections, slabUids, columns: { sections, uids } }: the slab and columns not meshed
+export function runParams(params, lineEdits, leftOut = {}) {
+  const columns = leftOut.columns || { sections: params.exclude_drift ? ['DriftRecorder'] : [], uids: [] }
   return {
     target_size: Number(params.target_size),
     snap_tol: Number(params.snap_tol),
@@ -31,7 +33,18 @@ export function runParams(params, lineEdits) {
     mesh_core_slab: !!params.mesh_core_slab,
     edge_max_side: Number(params.edge_max_side),
     min_strip: Number(params.min_strip),
-    exclude_column_sections: params.exclude_drift ? ['DriftRecorder'] : [],
+    // an empty box is left out, so the engine default applies instead of 0
+    ...(params.edge_tol !== '' && { edge_tol: Number(params.edge_tol) }),
+    exclude_sections: leftOut.sections || [],
+    exclude_slab_uids: leftOut.slabUids || [],
+    exclude_column_sections: columns.sections,
+    exclude_column_uids: columns.uids,
     line_edits: lineEdits,
   }
+}
+
+// the settings line of a stored run; a run made before the tolerance existed shows none
+export function settingsText(p) {
+  const tol = p.edge_tol ?? null
+  return `h ${p.target_size} in · s ${p.snap_tol} in · wall ${p.wall_snap_tol} in` + (tol === null ? '' : ` · slab edge ${tol} in`)
 }

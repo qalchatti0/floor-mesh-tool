@@ -6,7 +6,29 @@
 //      It never throws for a service problem: a run that could not reach the
 //      engine is still recorded (status FAILED) so the history shows it.
 // ---------------------------------------------------------------------------
-const DEFAULT_TIMEOUT_MS = 290000   // auto-tune takes about 1 min on a parking level and 2-4 min on the largest; fetch itself gives up at 300 s
+import http from 'node:http'
+import https from 'node:https'
+
+const DEFAULT_TIMEOUT_MS = 600000   // auto-tune takes 1-2 min on a small level and 4-5 min on the largest, longer when the PC is busy
+
+// POST a JSON text and wait up to `limit` ms for the whole answer: {status, text}. Not fetch: that gives up by itself after 300 s without headers.
+function postText(url, body, limit) {
+  return new Promise((resolve, reject) => {
+    const late = () => Object.assign(new Error(`no answer within ${limit} ms`), { name: 'TimeoutError' })
+    const req = (url.startsWith('https:') ? https : http).request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      const parts = []
+      res.on('data', (d) => parts.push(d))
+      res.on('error', (e) => { clearTimeout(timer); reject(e) })
+      res.on('end', () => { clearTimeout(timer); resolve({ status: res.statusCode, text: Buffer.concat(parts).toString('utf8') }) })
+    })
+    const timer = setTimeout(() => req.destroy(late()), limit)
+    req.on('error', (e) => { clearTimeout(timer); reject(e) })
+    req.end(body)
+  })
+}
 
 export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://localhost:8000') {
   // Render hands one service another's address as "host:port" with no scheme.
@@ -17,21 +39,16 @@ export function makeMeshClient(rawUrl = process.env.MESH_SERVICE_URL || 'http://
     let r
     const limit = Number(process.env.MESH_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
     try {
-      r = await fetch(`${baseUrl}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(limit),
-      })
+      r = await postText(`${baseUrl}${path}`, JSON.stringify(payload), limit)
     } catch (e) {
       if (e.name === 'TimeoutError') {
         return { status: 'FAILED', rejection_reason: `no answer within the ${Math.round(limit / 1000)} s limit`, engine_version: 'unknown', timed_out: true }
       }
-      return { status: 'FAILED', rejection_reason: `mesh service unreachable at ${baseUrl}: ${e.message}`, engine_version: 'unknown' }
+      return { status: 'FAILED', rejection_reason: `mesh service unreachable at ${baseUrl}: ${e.message || e.code}`, engine_version: 'unknown' }
     }
-    const text = await r.text()
-    if (!r.ok) {
-      return { status: 'FAILED', rejection_reason: `mesh service answered ${r.status}: ${text.slice(0, 300)}`, engine_version: 'unknown' }
+    const { status, text } = r
+    if (status < 200 || status > 299) {
+      return { status: 'FAILED', rejection_reason: `mesh service answered ${status}: ${text.slice(0, 300)}`, engine_version: 'unknown' }
     }
     return JSON.parse(text)
   }

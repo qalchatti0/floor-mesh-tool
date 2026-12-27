@@ -37,6 +37,7 @@ const COLOR = {
   editRemove: '#c0392b',
   openingOn: '#223',
   openingOff: '#8a94a6',
+  shellOff: '#d4d6da',
 }
 
 export default function PlanCanvas({
@@ -55,6 +56,8 @@ export default function PlanCanvas({
   openings = [],        // slab openings of this level {uid, vertices, area}
   ticked = [],          // the uids that the next run cuts out
   onToggleOpening = null,   // callback(uid); null = a click changes nothing
+  offShells = new Set(),    // uids of the slabs that are not meshed: faded, never hidden
+  onPickShell = null,       // callback(shell) - when set, a click picks a slab part
 }) {
   // ---- view state -------------------------------------------------------
   // `view` is the ONLY state that pan and zoom touch. The floor data is never
@@ -168,13 +171,19 @@ export default function PlanCanvas({
     downRef.current = null
     setPanning(false)
     const picking = editAxis && onPickLine
-    const toggling = !editAxis && onToggleOpening && layers.openings     // picking a line wins over ticking an opening
-    if (!start || !(picking || toggling)) return
+    const slab = !editAxis && onPickShell
+    const toggling = !editAxis && onToggleOpening && layers.openings && !slab     // picking a line or a slab part wins over ticking an opening
+    if (!start || !(picking || toggling || slab)) return
     const moved = Math.hypot(e.evt.clientX - start.x, e.evt.clientY - start.y)
     if (moved > 4) return
     const pos = stageRef.current.getPointerPosition()
     if (!pos) return
     const w = screenToWorld(pos.x, pos.y, view)
+    if (slab) {
+      const hit = findShellAt(w.x, w.y, floor, pointIndex)
+      if (hit) onPickShell(hit)
+      return
+    }
     if (toggling) {
       const hit = openingAt(openings, w.x, w.y)
       if (hit) onToggleOpening(hit.uid)
@@ -228,7 +237,7 @@ export default function PlanCanvas({
       onMouseUp={handleMouseUp}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      style={{ cursor: panning ? 'grabbing' : editAxis ? (editAxis === 'X' ? 'col-resize' : 'row-resize') : 'crosshair', background: '#fbfbfd' }}
+      style={{ cursor: panning ? 'grabbing' : editAxis ? (editAxis === 'X' ? 'col-resize' : 'row-resize') : onPickShell ? 'pointer' : 'crosshair', background: '#fbfbfd' }}
     >
       {/* Layer 1 - the bounding box of the parsed floor. Drawn first so it
           sits behind everything. It is a sanity check as much as a decoration:
@@ -249,8 +258,9 @@ export default function PlanCanvas({
               key={shell.uid}
               points={pts}
               closed
-              fill={hovered && hovered.uid === shell.uid ? COLOR.shellHover : COLOR.shellFill}
+              fill={hovered && hovered.uid === shell.uid ? COLOR.shellHover : offShells.has(shell.uid) ? COLOR.shellOff : COLOR.shellFill}
               stroke={COLOR.shellStroke}
+              dash={offShells.has(shell.uid) ? [4, 4] : undefined}
               strokeWidth={0.8}
               // strokeScaleEnabled is irrelevant here because we transform the
               // points ourselves rather than scaling the layer - line widths

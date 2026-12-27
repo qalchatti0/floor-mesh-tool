@@ -21,15 +21,20 @@ import collections
 import itertools
 import math
 
-from .lineturn import BEND, BEND_COST, _edges, _key, on_lines
-from .outline import _shape, _shape_ok
+from .lineturn import BEND, BEND_COST, _edges, BEST_OF, _key, on_lines, on_walls, pays, worth
+from .outline import _shape, _shape_ok, known
+from .shape_metrics import SKEW_BAD, STRIP_WIDE
 from .tune import ask
 
 MAX_TURNS = 60
 RINGS = 2           # elements around the turn whose nodes settle
+AGAIN = {"kinks45", "outline_gap", "outline_over"}          # the rules for which a second try with fewer nodes moving can help, see again()
 SHIFT = 4           # rows: how far apart the two halves of a shifted row may be (see _shifted_rows)
 SHIFT_TRIES = 25    # shifted rows judged per round, the largest saving first
 STEPS = (40.0, 20.0, 10.0, 5.0)          # in: how far a free node may go in one step while it settles
+BAD = SKEW_BAD - 1.0                       # deg off square from which a corner costs BAD_COSTS (at once, per deg more); a little early, for the steps are coarse
+BAD_COSTS = 1.0, 0.4
+STRIP = 3.0                                # ... and a strip of no width; it falls evenly to 0 at STRIP_WIDE
 DEG = 180.0 / math.pi
 
 
@@ -164,7 +169,14 @@ def _narrowest(xy, quads):
     return min(strip_widths(xy, quads), default=0.0)
 
 
-def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
+def again(st, cur):
+    """A move was refused. Is another try with fewer nodes moving worth it? Only when a single rule is worse and the nodes around the move decide it. Where a
+    move breaks two rules, or takes the line away from a column or a wall, no other place of these nodes helps (0 of about 1,000 tries on 7 floors)."""
+    worse = {k for k, n in st["profile"].items() if n > cur["profile"].get(k, 0)}
+    return len(worse) == 1 and worse <= AGAIN
+
+
+def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0, rings=RINGS):
     """The free nodes of the new elements and of the elements around them move, a step at a time, to where the corners are nearest 90 deg, the lines
     straightest and no side is over the limit. Nodes in `held` stay; a node on the mesh edge slides along the slab edge when the outline is given (it never
     leaves it), else it stays. wide = no element should get narrower than this (see _narrowest). Returns the new points."""
@@ -173,7 +185,7 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
         for u in q:
             inc[u].append(q)
     zone = set(hot)
-    for _ in range(RINGS):
+    for _ in range(rings):
         zone = zone | {v for u in zone for q in inc[u] for v in q}
     net = _Net([q for q in quads if any(u in zone for u in q)])
     rim = {u for u in zone if inc[u] and u in net.rim}
@@ -192,36 +204,16 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
             lines[u] = sorted({_key(a, c) for a in net.nb[u] for c in [net.ahead(a, u)] if c is not None})
         elif len(net.nb[u]) == 3:
             lines[u] = None
+    near = tuple(tuple(q) for q in quads if any(u in zone for u in q))
+    here = tuple((u, pts[u]) for u in sorted({u for q in near for u in q}))
+    return {**pts, **known((tuple((u, t.key) for u, t in sorted(track.items())), near, here, tuple(free), limit, wide), lambda: _settled(pts, inc, net, free, track, lines, limit, wide))}
+
+
+def _settled(pts, inc, net, free, track, lines, limit, wide):
+    """{free node: where it goes} of _settle."""
     P = dict(pts)
     dist, atan2, low = math.dist, math.atan2, limit - 3.0
-
-    def bay(q):
-        a, b, c, d = P[q[0]], P[q[1]], P[q[2]], P[q[3]]
-        s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
-        most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
-        t = 0.0
-        if most > low:
-            for s in (s0, s1, s2, s3):
-                if s > low:
-                    t += 20.0 + (s - limit) / 5.0
-        (ax, ay), (bx, by), (cx, cy), (dx, dy) = a, b, c, d
-        ux, uy, vx, vy, wx, wy, zx, zy = bx - ax, by - ay, cx - bx, cy - by, dx - cx, dy - cy, ax - dx, ay - dy          # the four sides, one after the other
-        for e in (atan2(uy * zx - ux * zy, -(ux * zx + uy * zy)), atan2(vy * ux - vx * uy, -(ux * vx + uy * vy)),
-                  atan2(wy * vx - wx * vy, -(vx * wx + vy * wy)), atan2(zy * wx - zx * wy, -(wx * zx + wy * zy))):
-            e = abs(e * DEG - 90.0)
-            t += e * e / 900.0
-            if e > 58.0:
-                t += 50.0 + e
-        p, r = s0 + s2, s1 + s3
-        if p > r:
-            p, r = r, p
-        if wide > 0.0 and wide - p / 2.0 > 0.01:
-            t += 5.0 + wide - p / 2.0
-        if r > 8.0 * p:
-            t += r / max(1e-6, p) - 8.0
-        if most > 10.0 * least:
-            t += 2.0 * (most / max(1e-6, least) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
-        return t
+    (jump, slope), strip = BAD_COSTS, 2.0 * STRIP_WIDE
 
     def turn(a, u, b):
         (ax, ay), (x, y), (bx, by) = P[a], P[u], P[b]
@@ -238,14 +230,50 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
     # everything the cost at u depends on: when none of it moved since u found no better place with this step, it finds none again
     needs = {u: sorted({v for q in inc[u] for v in q} | {w for t in straight[u] for w in t} | {w for v in ends[u] for w in net.nb[v] | {v}}) for u in free}
 
-    def cost(u, top):             # as soon as it is over the best so far the rest does not matter: no part is below zero
+    around4 = {u: [tuple(q) for q in inc[u]] for u in free}
+
+    def cost(u, top):             # as soon as it is over the best so far the rest does not matter: no part is below zero (bay and turn are written out here: most of the time of a run goes here)
         t = 0.0
-        for q in inc[u]:
-            t += bay(q)
+        for i, j, k, m in around4[u]:
+            (ax, ay), (bx, by), (cx, cy), (dx, dy) = a, b, c, d = P[i], P[j], P[k], P[m]
+            s0, s1, s2, s3 = dist(a, b), dist(b, c), dist(c, d), dist(d, a)
+            most, least = max(s0, s1, s2, s3), min(s0, s1, s2, s3)
+            z = 0.0
+            if most > low:
+                for s in (s0, s1, s2, s3):
+                    if s > low:
+                        z += 20.0 + (s - limit) / 5.0
+                if t + z >= top:
+                    return t + z
+            ux, uy, vx, vy, wx, wy, zx, zy = bx - ax, by - ay, cx - bx, cy - by, dx - cx, dy - cy, ax - dx, ay - dy          # the four sides, one after the other
+            for ox, oy, nx, ny in ((zx, zy, ux, uy), (ux, uy, vx, vy), (vx, vy, wx, wy), (wx, wy, zx, zy)):
+                e = abs(atan2(ny * ox - nx * oy, -(nx * ox + ny * oy)) * DEG - 90.0)
+                z += e * e / 900.0
+                if e > BAD:
+                    z += jump + (e - BAD) * slope
+                    if e > 58.0:
+                        z += 50.0 + e
+                    if t + z >= top:
+                        return t + z
+            p, r = s0 + s2, s1 + s3
+            if p > r:
+                p, r = r, p
+            if wide > 0.0 and wide - p / 2.0 > 0.01:
+                z += 5.0 + wide - p / 2.0
+            if p < strip:
+                z += STRIP * (1.0 - p / strip)
+            if r > 8.0 * p:
+                z += r / max(1e-6, p) - 8.0
+            if most > 10.0 * least:
+                z += 2.0 * (most / max(1e-6, least) - 10.0)          # and no side shrinks to nothing (the limit is 15 to 1)
+            t += z
             if t >= top:
                 return t
-        for a, v, b in straight[u]:
-            g = turn(a, v, b)
+        for i, v, k in straight[u]:
+            (ax, ay), (x, y), (bx, by) = P[i], P[v], P[k]
+            g = abs((atan2(by - y, bx - x) - atan2(y - ay, x - ax)) * DEG)
+            if g > 180.0:
+                g = 360.0 - g
             t += g * g / 400.0 + (15.0 + g / 3.0 if g > 43.0 else 4.0 if g > BEND else 0.0)
             if t >= top:
                 return t
@@ -275,7 +303,7 @@ def _settle(pts, quads, hot, held, limit, outline=None, wide=0.0):
                     moved = True
             if not moved:
                 break
-    return P
+    return {u: P[u] for u in free}
 
 
 def _ccw(q, xy):
@@ -431,7 +459,7 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
     from .post import _chords
     xy, quads, became = dict(xy), [list(q) for q in quads], {}
     rows, refused, wide = 0, set(), _narrowest(xy, quads)
-    on = on_lines(xy, segs)
+    on = on_walls(xy, segs)
     point = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
     held = point | {u for u in xy if on[u]}
 
@@ -494,9 +522,13 @@ def merge_rows(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None,
                     break
             if why is None:
                 used = {u for q in new for u in q}
-                pts = _settle({u: v for u, v in pts.items() if u in used}, new, set(to.values()) & used, held if outline is not None else fixed, min(p.max_side, p.edge_max_side), outline, wide)
-                thin = _narrowest(pts, new) < wide - 0.5
-                st = cur if thin else ask(judge, pts, new, cur)
+                start = {u: v for u, v in pts.items() if u in used}
+                for rings in range(RINGS, -1, -1):
+                    pts = _settle(start, new, set(to.values()) & used, held if outline is not None else fixed, min(p.max_side, p.edge_max_side), outline, wide, rings)
+                    thin = _narrowest(pts, new) < wide - 0.5
+                    st = cur if thin else ask(judge, pts, new, cur)
+                    if thin or no_worse(st, cur) or not again(st, cur):
+                        break
                 bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
                 if not thin and no_worse(st, cur) and (bends <= 0 or (not cells and -neg > BEND_COST * bends)):          # rows joined one over never add a visible bend
                     became = {**{u: to.get(v, v) for u, v in became.items()}, **to}
@@ -551,7 +583,7 @@ def straighten(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None)
     return xy, cur, steps
 
 
-def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None):
+def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None, cols=()):
     """Returns (xy, quads, judgement, lines turned, elements saved, ids of the turning nodes). keep_pts = points whose nodes must stay."""
     xy, quads = dict(xy), [list(q) for q in quads]
     keep = {u for u, q in xy.items() if any(math.dist(q, k) <= 0.5 for k in keep_pts)}
@@ -561,23 +593,25 @@ def run(xy, quads, keep_pts, segs, p, judge, cur, no_worse, outline=None):
     for _ in range(MAX_TURNS):
         walls = {e for e in _edges(quads) if on[e[0]] & on[e[1]]}
         net, cands = _candidates(quads, keep, walls)
-        done = False
+        done, found = False, []
         for cand in cands:
             sig = (cand[1], tuple(sorted(tuple(q) for q in (quads[i] for i in cand[2]))))
             if sig in refused:
                 continue
+            some = len(found)
             for pts, els in _layouts(xy, quads, cand, net, held, p, outline, wide):
                 if _narrowest(pts, els) < wide - 0.5:
                     continue
                 st = ask(judge, pts, els, cur)
-                bends = st["m"].get("kinks_all_over_30", 0) - cur["m"].get("kinks_all_over_30", 0)
-                if no_worse(st, cur) and cand[0] > BEND_COST * max(0, bends):
-                    xy, quads, cur, done = pts, els, st, True
-                    at = (at & set(xy)) | set(cand[1])
-                    break
-            if done:
+                if no_worse(st, cur) and pays(cand[0], pts, els, xy, quads):
+                    found.append((-worth(cand[0], pts, els, xy, quads, cols, p.spokes), len(found), pts, els, st, cand[1]))
+            if len(found) >= BEST_OF:
                 break
-            refused.add(sig)
+            if len(found) == some:
+                refused.add(sig)
+        if found:
+            _, _, xy, quads, cur, x = min(found, key=lambda t: t[:2])
+            at, done = (at & set(xy)) | set(x), True
         if not done:
             break
     return xy, quads, cur, len(at), n0 - len(quads), at

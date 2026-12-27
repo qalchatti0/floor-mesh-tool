@@ -2,7 +2,7 @@
 import copy
 
 import pytest
-from shapely.geometry import Polygon
+from shapely.geometry import Point, Polygon
 
 from app.engine import Params, mesh_floor
 from app.mapping import layout_compare, map_mesh
@@ -56,11 +56,11 @@ def test_the_opening_is_open_and_the_rest_is_covered(one_hole):
     assert abs(sum(q.area for q in cells(one_hole)) - (1800 * 1500 - h.area)) < 1.0
 
 
-def test_an_opening_costs_a_few_elements_at_its_place_not_lines_over_the_floor(solid, one_hole):
-    assert len(one_hole["elements"]) - len(solid["elements"]) <= 8
-    near = Polygon([(300, 300), (1200, 300), (1200, 1200), (300, 1200)])
-    far = lambda r: sorted(tuple(round(v) for v in q.centroid.coords[0]) for q in cells(r) if not q.intersects(near.buffer(-1)))
-    assert far(one_hole) == far(solid)
+def test_an_opening_costs_its_own_two_lines_each_way_and_nothing_else(solid, one_hole):
+    """Until 12-26 the lines ended around the bay (33 elements), with five elements at the columns beside it. At most four may share a node (owner 12-26), so a line through a
+    side of the opening goes on to the slab edge: one more line for each of its four sides."""
+    assert len(solid["elements"]) == 6 * 5 and len(one_hole["elements"]) == 8 * 7 - 1 and one_hole["metrics"]["crowded_nodes"] == 0
+    assert all(abs(q.area - q.envelope.area) < 1.0 for q in cells(one_hole))
 
 
 def test_every_column_keeps_its_node(one_hole):
@@ -90,9 +90,12 @@ def test_snap_goes_outward_to_a_wall_or_column_only_within_reach():
 
 
 def test_snap_never_covers_a_column():
+    """A column close behind the first one: its mesh line would leave a wedge without an element, so the side stays as drawn."""
     q = Polygon([(530, 200), (700, 200), (700, 400), (530, 400)])
-    big, _ = snap_out(q, 60.0, [{"uid": "C", "x": 720, "y": 300}, {"uid": "D", "x": 740, "y": 390}], [])
-    assert big.contains(q) and big.bounds[2] == 720          # it stops at the first column, which stands on the side then
+    for behind, side in ((740, 700), (790, 720)):          # 20 in behind the first column, then out of reach: the side stops at the first one
+        cols = [{"uid": "C", "x": 720, "y": 300}, {"uid": "D", "x": behind, "y": 390}]
+        big, _ = snap_out(q, 60.0, cols, [])
+        assert big.contains(q) and big.bounds[2] == side and not any(big.contains(Point(c["x"], c["y"])) for c in cols)
 
 
 def test_snap_off_leaves_the_opening_as_drawn():
@@ -125,12 +128,6 @@ def test_copy_to_another_level_needs_the_same_openings(one_hole):
 
 def test_the_api_takes_openings():
     assert Floor(**with_holes(hole(1, 1, 2, 2))).openings[0].uid == "A1" and Floor(**grid()).openings == []
-
-
-def test_openings_close_together_are_cut_in_one_go():
-    from app.cutin import _groups
-    a, b, c = (Polygon([(x, 0), (x + 50, 0), (x + 50, 50), (x, 50)]) for x in (0, 150, 900))
-    assert [len(g) for g in _groups([a, b, c])] == [2, 1] and _groups([c, b, a]) == _groups([a, b, c])
 
 
 def test_a_line_that_holds_nothing_goes_and_one_through_a_column_stays():

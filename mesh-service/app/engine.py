@@ -98,6 +98,7 @@ PYTHON SCOPE CAP (Roadmap Phase 3): numpy, shapely, pydantic, FastAPI, pytest.
 from __future__ import annotations
 
 import collections
+import functools
 import math
 import time
 from bisect import bisect_left
@@ -155,7 +156,10 @@ class Params:
     min_node_spacing: float = 6.0  # M3 / P3D H5 - no two mesh nodes closer than this (in)
     smooth: bool = True            # local repair: quality smoothing of free nodes + retry of lost features
     line_edits: list = field(default_factory=list)   # [{axis:'X'|'Y', coordinate, edit_type:'ADD'|'REMOVE'}]
-    exclude_sections: list = field(default_factory=list)
+    exclude_sections: list = field(default_factory=list)          # slab types that are not meshed ...
+    exclude_slab_uids: list = field(default_factory=list)         # ... and single slab objects (app/slab.py)
+    # edge_tol (in): how far the mesh edge may stop short of the slab edge or go past it to reach a column or wall line (app/slab.py). None = the slab as modelled.
+    edge_tol: float | None = None
     # frames that are not real columns (recorder elements) - never mesh constraints
     exclude_column_sections: list = field(default_factory=lambda: ["DriftRecorder"])
     # columns the user switched off in the review screen, by ETABS unique name
@@ -207,6 +211,14 @@ class Params:
     # split_slabs (dev 4): a floor made of separate slabs (expansion joints) is meshed slab by slab, each on its own grid lines, so a line needed
     # in one slab never cuts strips through the other. False = one set of lines over the whole floor.
     split_slabs: bool = True
+    # floor_area: internal, for one of several separate slabs: the slab area of the whole floor in sq in. The gap and the overhang at the slab edge count as shares
+    # of it, as they do when the floor is measured as a whole; as shares of a small slab the same gap would count several times. NOT in the API.
+    floor_area: float = 0.0
+    # beside: internal, for one of several separate slabs: the slabs beside it (WKB as hex text). No element may lie on them: the finishing passes keep off them as
+    # off an opening. Without it an element cut across the joint, and pulling it back afterwards left a strip without mesh (l02: 203 in wide). NOT in the API.
+    beside: str = ""
+    # draft: internal, for a finished solid mesh that is only the start of cutting the openings (tune.py): the edge passes run once instead of up to four times. NOT in the API.
+    draft: bool = False
     keep_target: bool = False       # internal: the result also carries what _join_slabs needs. NOT in the API.
     # drop_lines: ((axis, coordinate), ...) grid lines removed AFTER fill. Internal (line-removal search); NOT in the API.
     drop_lines: tuple = ()
@@ -223,6 +235,15 @@ class Params:
     # line_merge_trade: True lets a drop that LOWERS the broken count keep even if it brings a new kind of broken rule
     # (e.g. clears aspect, adds kinks over 45 that the final passes may repair). Off by default; the plain-build fallback still guards.
     line_merge_trade: bool = False
+    # split_leaning (owner 12-24): a column and a slab corner whose shared grid line would lean get a line each (_leaning_pairs). It costs lines on some floors:
+    # auto_tune tries both and picks from the finished meshes. NOT in the API.
+    split_leaning: bool = False
+    # spokes: around an opening shorter than shape_metrics.BIG_HOLE the sides may lean from its corners to the columns of the bay, and a bay that becomes one element counts
+    # less in the order of the moves (lineturn.WHOLE_BAY). Best for a small opening in the middle of a bay, worse on most real floors: tune.cut_openings tries it too. NOT in the API.
+    spokes: bool = False
+    # wall_stops (owner 12-24, as in the hand meshes): a mesh line may stop at a wall, with the end of the wall or a node on it standing on the side of the element
+    # across the line of the wall (app/wallstop.py). Part of the last look at the shapes, so it needs line_turns.
+    wall_stops: bool = True
     # min_strip: a strip narrower than this (in) is a thin strip (R14 candidates; the widen pass widens it). User setting.
     min_strip: float = 200.0
     # final passes on the finished mesh (app/post.py). mesh_core_slab: False removes the slab inside cores that hold no
@@ -435,6 +456,12 @@ def signed_area(q):
         x2, y2 = q[(k + 1) % len(q)]
         a += x1 * y2 - x2 * y1
     return a / 2.0
+
+
+@functools.lru_cache(maxsize=50000)
+def _quad_facts(q):
+    """(signed area, *quad_quality, longest side) of one element, by its corners. A trial move changes a few elements, so nearly all are looked up."""
+    return signed_area(q), *quad_quality(q), max(math.hypot(q[m][0] - q[(m + 1) % len(q)][0], q[m][1] - q[(m + 1) % len(q)][1]) for m in range(len(q)))
 
 
 def quad_quality(q):
@@ -1486,15 +1513,19 @@ def mesh_floor(floor: dict, params: Params | None = None) -> dict:
     """One floor -> one mesh. With Params.line_merge (default) the R14 thin-bay merge runs first (see _merge_lines);
     line_merge=False is one plain build. Same floor and params give the same answer (result["line_merge"]["seconds"] aside)."""
     p = params or Params()
-    if floor.get("openings"):               # the solid slab first, then the openings are cut into its mesh (app/cutin.py)
-        from .cutin import finish, solid_floor
-        return finish(floor, p, mesh_floor(solid_floor(floor), replace(p, keep_target=True)))
+    from .slab import prepared
+    ready = prepared(floor, p, lambda f, q: mesh_floor(f, q))
+    if ready is not None:
+        return ready
     if p.split_slabs:
         parts = slab_parts(floor, p)
         if len(parts) > 1:
-            one = replace(p, split_slabs=False)
-            got = join_slabs(floor, p, [mesh_floor(f, replace(one, keep_target=True)) for f in parts])
-            return better_whole(got, lambda: mesh_floor(floor, one), p)
+            got = join_slabs(floor, p, [mesh_floor(f, q) for f, q in zip(parts, of_floor(p, parts))])
+            return better_whole(got, lambda: mesh_floor(floor, replace(p, split_slabs=False)), p)
+    if floor.get("openings"):               # the solid slab first, then the openings are cut into its mesh (app/cutin.py)
+        from .cutin import solid_floor
+        from .tune import cut_openings
+        return cut_openings(floor, p, [mesh_floor(solid_floor(floor), replace(p, keep_target=True, draft=True))])[0][0]
     if not p.line_merge:
         return _mesh_once(floor, p)
     r = _merge_lines(floor, p)
@@ -1518,7 +1549,8 @@ SLAB_MIN_AREA = 14400.0      # sq in; a separate scrap of slab smaller than this
 
 def slab_parts(floor, p):
     """The floor cut into its separate slabs: [floor dict], west to east; [floor] when it is one slab. A column goes to the nearest slab. A wall or
-    beam goes to every slab it touches (each slab lines its own stretch), or to the nearest one. The input is not changed."""
+    beam goes to every slab it touches (each slab lines its own stretch), or to the nearest one. An opening goes to every slab it takes a piece of, with the outline
+    it has on the whole floor (a side can move out to a column of the slab beside it: opening_snap). The input is not changed."""
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     shells = []
     for sh in floor["shells"]:
@@ -1532,7 +1564,7 @@ def slab_parts(floor, p):
 
     def nearest(q):
         return min(range(len(big)), key=lambda k: (round(big[k].distance(q), 6), k))
-    parts = [{**floor, "shells": [], "plan_columns": [], "plan_segments": []} for _ in big]
+    parts = [{**floor, "shells": [], "plan_columns": [], "plan_segments": [], "openings": []} for _ in big]
     for sh, q in shells:
         if q.area > 0:
             parts[nearest(q.representative_point())]["shells"].append(sh)
@@ -1542,7 +1574,64 @@ def slab_parts(floor, p):
         ln = LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])])
         for k in [k for k in range(len(big)) if big[k].distance(ln) <= 1.0] or [nearest(ln)]:
             parts[k]["plan_segments"].append(g)
+    if floor.get("openings"):
+        from .cutin import SMALLEST
+        from .openings import outlines, pieces
+        _, cols, segs = _features(floor, p)
+        for (uid, _, _), q in zip(outlines(floor), pieces([q for _, q in shells], floor, p, cols, segs)[1]):
+            for part, g in zip(parts, big):
+                if q.intersection(g).area >= SMALLEST:
+                    part["openings"].append({"uid": uid, "vertices": [list(c) for c in q.exterior.coords[:-1]], "as_is": True})
     return parts
+
+
+def of_floor(p, parts):
+    """The settings for each of the separate slabs of a floor: its edge is measured as a share of the whole floor (Params.floor_area) and the other slabs are
+    closed to its elements (Params.beside)."""
+    slabs = [_slab(f, p) for f in parts]
+    return [replace(p, split_slabs=False, keep_target=True, floor_area=sum(s.area for s in slabs),
+                    beside=unary_union([s for i, s in enumerate(slabs) if i != k]).wkb_hex) for k in range(len(slabs))]
+
+
+@functools.lru_cache(maxsize=16)
+def _outline_of(text):
+    from shapely import from_wkb
+    return from_wkb(text)
+
+
+def slab_beside(p):
+    """The slabs beside the one that is being finished, or None."""
+    return _outline_of(p.beside) if p.beside else None
+
+
+def _slab(floor, p):
+    """The solid slab of a floor: its slab objects as one shape."""
+    pts = _features(floor, p)[0]
+    outlines = [[pts[u] for u in (sh.get("vertices") or sh.get("corners")) if u in pts] for sh in floor["shells"] if sh.get("section") not in p.exclude_sections]
+    return unary_union([Polygon(c).buffer(0) for c in outlines if len(c) >= 3])
+
+
+def column_key(c):
+    """Columns in the order of where they stand; the name decides only between two at one place. The same layout gives the same mesh, whatever the names are."""
+    return float(c["x"]), float(c["y"]), str(c["uid"])
+
+
+def segment_key(g):
+    """Walls and beams in the same way, whichever end was drawn first."""
+    return (str(g["kind"]), *sorted([(float(g["x1"]), float(g["y1"])), (float(g["x2"]), float(g["y2"]))]), str(g["uid"]))
+
+
+def shell_key(pts):
+    """Slab objects in the same way. pts = {uid: (x, y)}."""
+    return lambda sh: (sorted(pts[u] for u in (sh.get("vertices") or sh.get("corners") or ()) if u in pts), str(sh["uid"]))
+
+
+def _features(floor, p):
+    """(points, columns, walls and beams) of a floor that count with these settings, in the fixed order."""
+    ex = {str(u) for u in p.exclude_column_uids}
+    cols = sorted((c for c in floor.get("plan_columns", []) if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in ex), key=column_key)
+    return ({q["uid"]: (float(q["x"]), float(q["y"])) for q in floor["points"]}, cols,
+            sorted(floor.get("plan_segments", []), key=segment_key))
 
 
 def _clear_overlap(xy, quads, slab_of, doms, cols, segs, p):
@@ -1574,11 +1663,12 @@ def _clear_overlap(xy, quads, slab_of, doms, cols, segs, p):
     return xy
 
 
-def better_whole(joined, build_whole, p):
+def better_whole(joined, build_whole, p, parts=()):
     """The joined slabs, unless they could not be joined or still break a core rule (overlap, hanging node, lost wall ...): then the floor is also
-    built in one piece and the better of the two is used."""
+    built in one piece and the better of the two is used. parts = the meshes that were joined, when they are the best a search found: what is broken in
+    them already does not come from the joint, and building the floor in one piece does not mend it."""
     from .tune import core_broken_count, finalist_rank
-    if joined is not None and core_broken_count(joined["metrics"], p) == 0:
+    if joined is not None and core_broken_count(joined["metrics"], p) <= sum(core_broken_count(r["metrics"], p) for r in parts):
         return joined
     whole = build_whole()
     if joined is None or (whole["status"] == "SUCCEEDED" and finalist_rank(whole["metrics"], p) < finalist_rank(joined["metrics"], p)):
@@ -1588,10 +1678,13 @@ def better_whole(joined, build_whole, p):
 
 def _clear_joint(xy, quads, slab_of, fixed, segs, clear=0.6):
     """Two separate slabs a fraction of an inch apart are not joined, but a node of one that stands within the hanging-node tolerance (0.5 in) of a
-    side of the other reads as a hanging node (l04: 0.48 in). It moves straight away from that side until it is `clear` in off it. A node on a
-    column, a wall or a wall end never moves, and a move stays only when fewer nodes hang. Changes xy."""
-    n = collections.Counter(tuple(sorted((q[k - 1], q[k]))) for q in quads for k in range(len(q)))
-    rim = [k for k, c in n.items() if c == 1]
+    side of the other reads as a hanging node (l04: 0.48 in). It moves straight away from that side, off the element behind it, until it is `clear` in off it. A
+    node on a column, a wall or a wall end never moves, and a move stays only when fewer nodes hang. Changes xy."""
+    own = collections.defaultdict(list)
+    for q in quads:
+        for k in range(len(q)):
+            own[tuple(sorted((q[k - 1], q[k])))].append(q)
+    rim = [k for k, qs in own.items() if len(qs) == 1]
     walls = [LineString([(g["x1"], g["y1"]), (g["x2"], g["y2"])]) for g in segs]
 
     def hanging():
@@ -1603,8 +1696,10 @@ def _clear_joint(xy, quads, slab_of, fixed, segs, clear=0.6):
             continue
         dx, dy = xy[b][0] - xy[a][0], xy[b][1] - xy[a][1]
         L = math.hypot(dx, dy)
-        off = (dx * (y - xy[a][1]) - dy * (x - xy[a][0])) / L             # signed: left of a-b is positive
-        step = math.copysign(clear, off) - off
+        q = own[tuple(sorted((a, b)))][0]
+        off, inside = [(dx * (v - xy[a][1]) - dy * (w - xy[a][0])) / L          # signed: left of a-b is positive
+                       for w, v in ((x, y), [sum(xy[c][k] for c in q) / len(q) for k in (0, 1)])]
+        step = -math.copysign(clear, inside) - off
         xy[u] = (x - dy / L * step, y + dx / L * step)
         new = hanging()
         if len(new) < len(now):
@@ -1619,6 +1714,7 @@ def join_slabs(floor, p, results):
     from . import post
     if any(r["status"] != "SUCCEEDED" or not r["elements"] for r in results):
         return None
+    results = [{**r, **r.get("solid", {})} for r in results]
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     xy, quads, recs, original, pre, targets, slab_of = {}, [], [], set(), [], [], {}
     by_uid = {str(sh["uid"]): sh for sh in floor["shells"]}
@@ -1640,8 +1736,8 @@ def join_slabs(floor, p, results):
     domain = unary_union([from_wkb(r["target"]["slab"]) for r in results])
     ex = {str(u) for u in p.exclude_column_uids}
     cols = sorted((c for c in floor.get("plan_columns", []) if c.get("section") not in p.exclude_column_sections and str(c["uid"]) not in ex),
-                  key=lambda c: str(c["uid"]))
-    segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+                  key=column_key)
+    segs = sorted(floor.get("plan_segments", []), key=segment_key)
     cores = post.find_cores(segs, domain, cols)
     rim = unary_union([c["poly"] for c in cores]) if cores else None
     # two slab corners closer than the minimum node spacing (3 in across a joint on l01) share one node, as they do without the split. A node on a
@@ -1690,11 +1786,22 @@ def join_slabs(floor, p, results):
         slab_of = {ids[u]: k for u, k in slab_of.items() if u in ids}
     fixed += _outline_corners(domain)
     _clear_joint(xy, quads, slab_of, fixed, segs)
+    holes = None
+    if floor.get("openings"):
+        from .cutin import moved_note, opening_report, solid_apart
+        from .openings import pieces
+        solid, ops, moved = pieces([Polygon([pts[u] for u in v if u in pts]).buffer(0) for sh in floor["shells"] for v in [sh.get("vertices") or sh.get("corners")]
+                                    if sh.get("section") not in p.exclude_sections and sum(u in pts for u in v) >= 3], floor, p, cols, segs, holes=False)
+        pre += [w for w in map(moved_note, moved) if w not in pre]
+        state_of, said = opening_report(floor, ops, solid, xy, quads, cols)
+        pre += said
+        holes = {**state_of, "elements_solid": sum(r["openings"]["elements_solid"] if r.get("openings") else len(r["elements"]) for r in results),
+                 "steps": [s for r in results if r.get("openings") for s in r["openings"]["steps"]]}
     n_pre = len(pre)
     ms = measure_mesh(xy, quads, domain, cols, segs, p, pre, area_domain=target, parents=[at[id(q)] for q in recs],
                       original=original, rim_cores=rim)
     lead = max(results, key=lambda r: r["metrics"]["slab_area"])
-    out = {k: v for k, v in lead.items() if k != "target"}
+    out = {k: v for k, v in lead.items() if k not in ("target", "plain", "solid", "openings")}
     elements = [{"local_uid": i + 1, "nodes": list(q), "area": pe["area"], "parent_uid": rec["uid"], "section": rec.get("section"),
                  "min_angle": pe["min_angle"], "aspect": pe["aspect"]} for i, (q, rec, pe) in enumerate(zip(quads, recs, ms["per_element"]))]
     out.update(nodes=ms["nodes"], elements=elements, metrics=ms["metrics"], validation_warnings=pre)
@@ -1716,6 +1823,9 @@ def join_slabs(floor, p, results):
     if p.keep_target:
         out["target"] = {"wkb": target.wkb, "slab": domain.wkb, "warnings": n_pre}
     out["slabs"] = [{"elements": len(r["elements"]), "bounds": [round(v, 1) for v in from_wkb(r["target"]["slab"]).bounds]} for r in results]
+    if holes is not None:
+        out["openings"] = holes
+        solid_apart(out)
     return out
 
 
@@ -1771,8 +1881,10 @@ def _merge_lines(floor, p):
                     print('R14', axis, c, 'el', cs[2], '->', ns[2], 'broken', cs[0], '->', ns[0], ns[1], flush=True)
                 # keep: no kind of broken rule that was not there, and either fewer broken things or fewer elements
                 # with no more broken things
-                # an element over an opening is never traded for a gain elsewhere
+                # an element over an opening is never traded for a gain elsewhere, one over another opening neither
                 if ns[1].get("over_openings", 0) > cs[1].get("over_openings", 0):
+                    continue
+                if any(a > 144.0 and a > b + 0.5 for a, b in zip(new["metrics"]["over_each_opening"], cur["metrics"]["over_each_opening"])):
                     continue
                 if (profile_no_worse(ns[1], cs[1]) or (p.line_merge_trade and ns[0] < cs[0])) and (ns[0] < cs[0] or (ns[0] <= cs[0] and ns[2] < cs[2])):
                     base, cur, cs, changed = q, new, ns, True
@@ -1780,7 +1892,7 @@ def _merge_lines(floor, p):
             if not changed or timed_out:
                 break
     final = _mesh_once(floor, replace(base, post_passes=p.post_passes, split_opening_corners=p.split_opening_corners)) if (dropped or p.post_passes or p.split_opening_corners) else cur
-    if dropped and final["status"] == "SUCCEEDED" and broken_count(final["metrics"], p) > 0:
+    if dropped and not p.draft and final["status"] == "SUCCEEDED" and broken_count(final["metrics"], p) > 0:
         # the thin-bay merge must never leave the floor worse than not merging: compare with the plain build
         plain = _mesh_once(floor, replace(p, line_merge=False))
         if plain["status"] == "SUCCEEDED" and broken_count(plain["metrics"], p) < broken_count(final["metrics"], p):
@@ -1809,7 +1921,7 @@ def _mesh_once(floor: dict, params: Params) -> dict:
 
     # ---------------- slabs -> shapely polygons ----------------
     shells = []
-    for sh in sorted(floor["shells"], key=lambda r: str(r["uid"])):
+    for sh in sorted(floor["shells"], key=shell_key(pts)):
         if sh.get("section") in p.exclude_sections:
             continue
         verts = sh.get("vertices") or sh.get("corners")
@@ -1829,8 +1941,8 @@ def _mesh_once(floor: dict, params: Params) -> dict:
     cols = sorted((c for c in floor.get("plan_columns", [])
                    if c.get("section") not in p.exclude_column_sections
                    and str(c["uid"]) not in {str(u) for u in p.exclude_column_uids}),
-                  key=lambda c: str(c["uid"]))
-    segs = sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"])))
+                  key=column_key if p.outline_corners else lambda c: str(c["uid"]))          # the 1.5 mesh took them by name
+    segs = sorted(floor.get("plan_segments", []), key=segment_key)
     from .cutin import moved_note
     from .openings import slab_domain
     real_domain, snapped = slab_domain([r["poly"] for r in shells], floor, p, cols, segs)
@@ -1894,6 +2006,15 @@ def _mesh_once(floor: dict, params: Params) -> dict:
     for x, y in outline_pts:
         fx.append((x, PRI_BOUNDARY, s))
         fy.append((y, PRI_BOUNDARY, s))
+    if p.split_leaning:          # the lines of the two stay so near their own point that each point is nearer to its own line than to the other one
+        for a, b, up, level in _leaning_pairs(cols, outline_pts, max(sw, LEAN_GAP * h), 2 * s):
+            for apart, arr, i, j in ((up, fx, feats[a][0], len(fx) - len(outline_pts) + b), (level, fy, feats[a][1], len(fy) - len(outline_pts) + b)):
+                if apart:
+                    d = arr[j][0] - arr[i][0]
+                    for k, w in ((i, d), (j, -d)):
+                        below, above = _tol(arr[k][2])
+                        near, far = LEAN_KEEP[0] * abs(d), LEAN_KEEP[1] * abs(d)          # towards the other point, away from it
+                        arr[k] = (*arr[k][:2], (min(below, far), min(above, near)) if w > 0 else (min(below, near), min(above, far)))
     minx, miny, maxx, maxy = real_domain.bounds
     # The overall extremes are exact: if one merged with a nearby wall end the
     # whole outer strip of the slab would be lost.
@@ -1902,11 +2023,12 @@ def _mesh_once(floor: dict, params: Params) -> dict:
 
     # how far each column stands from the slab edge, and which way the edge is
     col_edge = {}
+    edge_lines = [LineString(e) for g in getattr(domain_boundary, "geoms", [domain_boundary]) for e in zip(g.coords, g.coords[1:])]
     for c in cols:
         pt = Point(c["x"], c["y"])
         d = domain_boundary.distance(pt)
-        q = domain_boundary.interpolate(domain_boundary.project(pt))
-        col_edge[c["uid"]] = (d, "Y" if abs(q.y - c["y"]) >= abs(q.x - c["x"]) else "X")
+        near = [ln.interpolate(ln.project(pt)) for ln in edge_lines if ln.distance(pt) <= d + 1e-6]          # more than one: the corner the slab was drawn from must not decide
+        col_edge[c["uid"]] = (d, "Y" if any(abs(q.y - c["y"]) >= abs(q.x - c["x"]) for q in near) else "X")
 
     removes = {"X": [], "Y": []}
     for e in sorted(p.line_edits, key=lambda e: (e["axis"], float(e["coordinate"]), e["edit_type"])):
@@ -2143,6 +2265,25 @@ def _opening_corners(domain, min_area=144.0):
     return corners, (unary_union(rings) if rings else None)
 
 
+LEAN_GAP = 0.2       # of target_size: two points closer than this would leave a sliver between their lines, so the column and the corner still share one
+LEAN_KEEP = 0.3, 0.65          # of the distance between the two: how far the line of one may lie off it, towards the other one and away from it
+
+
+def _leaning_pairs(cols, corners, least, reach):
+    """[(column number, corner number, not on one X line, not on one Y line)]: a column and a slab corner so near each other that the grid line through both would
+    lean more than LEAN_MAX off its axis. Neither can move, so no later step puts such a line straight."""
+    tan, out = math.tan(math.radians(sm.LEAN_MAX)), []
+    for a, c in enumerate(cols):
+        for b, (x, y) in enumerate(corners):
+            dx, dy = abs(c["x"] - x), abs(c["y"] - y)
+            if max(dx, dy) > reach:
+                continue
+            up, level = dx > max(least, tan * dy), dy > max(least, tan * dx)
+            if up or level:
+                out.append((a, b, up, level))
+    return out
+
+
 def _outline_corners(domain):
     """M16: vertices of the slab outline (outer rings and holes) that turn by at least CORNER_TURN deg."""
     out = []
@@ -2301,9 +2442,8 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     straddle = 0
     per_element = []
     for k, ids in enumerate(quads):
-        q = [tuple(xy[u]) for u in ids]
-        a = signed_area(q)
-        ang, ratio, convex, ang_max = quad_quality(q)
+        q = tuple(tuple(xy[u]) for u in ids)
+        a, ang, ratio, convex, ang_max, longest = _quad_facts(q)
         ex, ey = round(sum(v[0] for v in q) / 4, 1), round(sum(v[1] for v in q) / 4, 1)
         label = labels[k] if labels else f"element {k + 1}"
         if a <= 0 or not convex:
@@ -2326,7 +2466,6 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
             qp = Polygon(q)
             if qp.is_valid and qp.area > 0 and parents[k]["poly"].intersection(qp).area / qp.area < 0.9:
                 straddle += 1
-        longest = max(math.hypot(q[m][0] - q[(m + 1) % len(q)][0], q[m][1] - q[(m + 1) % len(q)][1]) for m in range(len(q)))
         per_element.append({"area": round(abs(a), 6), "min_angle": round(ang, 2), "aspect": round(ratio, 3),
                             "longest_side": longest})
     if straddle:
@@ -2379,6 +2518,13 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
             runs_h[round(na["y"])].append((na, nb))
     for sg in segs:
         vertical = abs(sg["x1"] - sg["x2"]) <= AXIS_TOL
+        if not vertical and abs(sg["y1"] - sg["y2"]) > AXIS_TOL:          # the parser takes no such wall; a floor that comes another way may have one
+            frac = _on_edges(sg, ends, of_slab["buf"])
+            if frac >= 0.999:
+                seg_full += 1
+            else:
+                seg_report.append((sg["kind"], sg["uid"], frac))
+            continue
         c = sg["x1"] if vertical else sg["y1"]
         lo, hi = sorted((sg["y1"], sg["y2"]) if vertical else (sg["x1"], sg["x2"]))
         # rule M0: coverage is measured along the ORIGINAL drawn segment, no end tolerance
@@ -2434,7 +2580,12 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
             warnings.append({"kind": "ELEMENT", "uid": f"edge {a_},{b_}", "reason": "zero-length element edge",
                              "x": round(na["x"], 1), "y": round(na["y"], 1)})
     # a node in the middle of an element side it does not belong to (the two elements are not connected there)
-    hanging = _hanging_nodes(nodes_out, [k for k, v in edges.items() if v == 1])
+    hanging, rings, stops = _hanging_nodes(nodes_out, [k for k, v in edges.items() if v == 1]), quads, []
+    if hanging and p.wall_stops and p.line_turns:           # but a mesh line may stop at a wall: there the elements are joined through the wall
+        rings, stops = sm.conform(xy, quads, hanging, segs)
+        if stops:
+            edges = collections.Counter(tuple(sorted((r[k - 1], r[k]))) for r in rings for k in range(len(r)))
+            hanging = [h for h in hanging if h not in stops]
     for u, (a_, b_) in hanging:
         nd = nodes_out[u - 1]
         warnings.append({"kind": "NODE", "uid": f"node {u}", "reason": f"hanging node: it lies on the side {a_}-{b_} of an element it does not belong to",
@@ -2443,7 +2594,7 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
     side_interior = 0.0
     side_edge = 0.0
     over_int = over_edge = 0       # elements over the side limits (the hard check counts elements, so a repair that fixes some is seen)
-    for ids, pe in zip(quads, per_element):
+    for ids, pe in zip(rings, per_element):
         on_boundary = any(edges[tuple(sorted((ids[m], ids[(m + 1) % len(ids)])))] == 1 for m in range(len(ids)))
         pe["boundary"] = on_boundary
         if on_boundary:
@@ -2475,9 +2626,13 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         "close_node_pairs": len(close_pairs),
         "zero_length_edges": zero_edges,
         "hanging_nodes": len(hanging),
+        "crowded_nodes": sm.crowded_nodes(quads),
+        "wall_stops": len(stops),
         "max_aspect": round(max_ratio_all, 3),
-        **(sm.shape_summary(xy_out, quads_out) if pairs else {}),
-        **sm.all_node_summary(xy_out, quads_out, not pairs),
+        **(sm.shape_summary(xy_out, quads_out, rings) if pairs else {}),
+        **sm.all_node_summary(xy_out, rings, not pairs),
+        "leaning_lines": len(sm.leaning_lines(xy_out, edges, cols, of_slab["corners"])),
+        "leaning_at_openings": len(sm.leaning_lines(xy_out, edges, cols, of_slab["small"])) if of_slab["small"] else 0,
         "elements_aspect_over_15": sum(1 for pe in per_element if pe["aspect"] > MAX_ASPECT),
         "longest_side_interior": round(side_interior, 1),
         "longest_side_edge": round(side_edge, 1),
@@ -2504,17 +2659,20 @@ def measure_mesh(xy, quads, domain, cols, segs, p, warnings, area_domain=None, p
         u = quads_out[i]
         warnings.append({"kind": "ELEMENT", "uid": f"element {i + 1}", "reason": f"lies on top of element {j + 1} over {a:.0f} sq in",
                          "x": round(sum(xy_out[n][0] for n in u) / len(u), 1), "y": round(sum(xy_out[n][1] for n in u) / len(u), 1)})
+    keep_out = keep_out if keep_out is not None else slab_beside(p)
     on_next = over_openings(xy_out, quads_out, [keep_out], each=True)[0] if keep_out is not None and not keep_out.is_empty else []
     gap_widest = max([pc["width"] for pc in om["gaps"] if pc["area"] > 100.0] or [0.0])
     metrics.update({
-        "outline_gap_pct": round(om["gap_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
-        "outline_over_pct": round(om["overhang_area"] / om["slab_area"] * 100, 3) if om["slab_area"] else 0.0,
+        "outline_gap_pct": round(om["gap_area"] / (p.floor_area or om["slab_area"]) * 100, 3) if om["slab_area"] else 0.0,
+        "outline_over_pct": round(om["overhang_area"] / (p.floor_area or om["slab_area"]) * 100, 3) if om["slab_area"] else 0.0,
         "outline_widest_in": round(max([pc["width"] for pc in om["gaps"] + om["overhangs"]] or [0.0]), 1),
         "outline_gap_widest_in": round(gap_widest, 1),
+        "open_gap": round(om["open_gap"], 1),
         "wall_ends_total": ends_total,
         "wall_ends_ok": ends_ok,
         "elements_over_openings": over_open,
-        **({"split_bays": bays[0], "column_bays": bays[1], "skewed_elements": sm.skewed_elements(xy_out, quads_out)} if pairs else {}),
+        "over_each_opening": [round(a, 1) for a in over_openings(xy_out, quads_out, of_slab["holes"])] if over_open else [0.0] * len(of_slab["holes"]),
+        **({"split_bays": bays[0], "column_bays": bays[1], "skewed_elements": sm.skewed_elements(xy_out, quads_out), **sm.shape_costs(xy_out, quads_out)} if pairs else {}),
         "overlapping_elements": len(overlaps) + sum(1 for a in on_next if a > OVERLAP_TOL),
         "neighbour_area": round(sum(a for a in on_next if a > OVERLAP_TOL), 1),
     })
@@ -2588,18 +2746,21 @@ def _wall_ends(segs, nodes_out, edges, mesh):
 
 
 def real_openings(domain):
-    """The openings of the slab (interior rings over 144 sq in, zero-width spurs removed, as in the study ruler)."""
+    """The openings of the slab (interior rings over 144 sq in, zero-width spurs removed, as in the study ruler). A slab that lies in the hole of another one is no opening."""
     out = []
     for poly in getattr(domain, "geoms", [domain]):
         for r in poly.interiors:
             h = Polygon(r).buffer(0)
+            inside = [g for g in getattr(domain, "geoms", ()) if g is not poly and h.intersects(g)]
+            if inside:
+                h = h.difference(unary_union(inside))
             if h.area > 144.0:
                 out.append(h.buffer(-1.0, join_style=2).buffer(1.0, join_style=2))
     return out
 
 
 # what the measure needs of the slab alone: its outline a little wider, its openings, and the stretches of every wall that lie on it
-_of_slab = sm.Kept(lambda domain: {"buf": domain.buffer(OPENING_BUF), "holes": real_openings(domain), "need": {}})
+_of_slab = sm.Kept(lambda domain: {"buf": domain.buffer(OPENING_BUF), "holes": real_openings(domain), "corners": sm.slab_corners(domain), "small": sm.slab_corners(domain, small=True), "need": {}})
 
 
 def over_opening(poly, holes):
@@ -2827,6 +2988,7 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         parents = [_parent_of(shells, Point(sum(xy[u][0] for u in q) / 4, sum(xy[u][1] for u in q) / 4)) for q in quads]
         labels = None
         post_info["elements_before"] = n_before
+        plain = post_info.pop("plain", None)
     w_base = list(warnings)
     n_pre = len(w_base)
     ms = measure_mesh(xy, quads, domain, cols, segs, p, w_base, area_domain=area_domain,
@@ -2863,15 +3025,31 @@ def _finish(floor, p, shells, domain, cols, segs, xs, ys, node, pinned, keep, wa
         "params": {"target_size": h, "snap_tol": s, "wall_snap_tol": sw, "min_node_spacing": p.min_node_spacing, "min_keep_fraction": p.min_keep_fraction,
                    "line_edits": p.line_edits, "exclude_sections": p.exclude_sections,
                    "exclude_column_sections": p.exclude_column_sections, "exclude_column_uids": p.exclude_column_uids,
-                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap},
+                   "opening_growth": p.opening_growth, "opening_snap": p.opening_snap, "exclude_slab_uids": p.exclude_slab_uids, "edge_tol": p.edge_tol},
         "grid": {"x_lines": [round(v, 4) for v in xs], "y_lines": [round(v, 4) for v in ys]},
         "nodes": ms["nodes"],
         "elements": elements,
         "metrics": ms["metrics"],
         "validation_warnings": warnings,
         **({"post": post_info} if post_info is not None else {}),
+        **({"plain": plain} if post_info is not None and plain is not None and p.keep_target else {}),
         **({"target": {"wkb": (area_domain if area_domain is not None else domain).wkb, "slab": domain.wkb, "warnings": n_pre}} if p.keep_target else {}),
     }
+
+
+def _on_edges(sg, ends, domain_buf):
+    """The share of a sloped wall over the slab that mesh edges run along."""
+    (ax, ay), (bx, by) = (sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])
+    n = math.hypot(bx - ax, by - ay)
+    ux, uy = (bx - ax) / n, (by - ay) / n
+    on = []
+    for na, nb in ends:
+        if all(abs((q["x"] - ax) * uy - (q["y"] - ay) * ux) <= NODE_TOL for q in (na, nb)):
+            a, b = sorted((q["x"] - ax) * ux + (q["y"] - ay) * uy for q in (na, nb))
+            if b > 0.0 and a < n:
+                on.append(LineString([(max(a, 0.0), 0.0), (min(b, n), 0.0)]))
+    need = LineString([(ax, ay), (bx, by)]).intersection(domain_buf).length
+    return min((unary_union(on).length if on else 0.0) / need, 1.0) if need > 2 * OPENING_BUF else 1.0
 
 
 def _slab_intervals(domain_buf, vertical, c, lo, hi):
@@ -2933,7 +3111,7 @@ def suggest_column_exclusions(floor: dict, params: Params | None = None) -> list
     p = params or Params()
     pts = {pt["uid"]: (float(pt["x"]), float(pt["y"])) for pt in floor["points"]}
     polys = []
-    for sh in sorted(floor["shells"], key=lambda r: str(r["uid"])):
+    for sh in sorted(floor["shells"], key=shell_key(pts)):
         if sh.get("section") in p.exclude_sections:
             continue
         xy = [pts[u] for u in (sh.get("vertices") or sh.get("corners")) if u in pts]
@@ -2962,7 +3140,7 @@ def _suggest_exclusions(floor, p, domain):
     """
     boundary = domain.boundary
     walls = []
-    for sg in sorted(floor.get("plan_segments", []), key=lambda c: (c["kind"], str(c["uid"]))):
+    for sg in sorted(floor.get("plan_segments", []), key=segment_key):
         if sg["kind"] != "WALL":
             continue
         mid = Point((sg["x1"] + sg["x2"]) / 2, (sg["y1"] + sg["y2"]) / 2)
@@ -2970,7 +3148,7 @@ def _suggest_exclusions(floor, p, domain):
             walls.append(LineString([(sg["x1"], sg["y1"]), (sg["x2"], sg["y2"])]))
     already = {str(u) for u in p.exclude_column_uids}
     out = []
-    for c in sorted(floor.get("plan_columns", []), key=lambda c: str(c["uid"])):
+    for c in sorted(floor.get("plan_columns", []), key=column_key):
         if str(c["uid"]) in already:
             continue
         base = {"uid": c["uid"], "label": c.get("label"), "section": c.get("section")}
