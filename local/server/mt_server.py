@@ -1,6 +1,6 @@
 """mt_server.py - the Floor Mesh Tool local server. Binds 127.0.0.1 only; no login, no database.
 
-    python local/server/mt_server.py [project folder] [--port 8871] [--no-browser]
+    python local/server/mt_server.py [project file or folder] [--port 8871] [--no-browser]
 
 GET /            the page, assembled from local/page and the shared kit (../_ToolKit, read in place)
 POST /api/...    JSON. Kit routes (/api/pick, /api/open) come from the kit's tk_server.py.
@@ -25,8 +25,9 @@ KIT = os.environ.get("MT_KIT") or os.path.abspath(os.path.join(LOCAL, "..", ".."
 sys.path.insert(0, HERE)
 
 import edit_service
+import projectfile
 import service                                  # noqa: E402
-from project import Project, Refused, read, write   # noqa: E402
+from project import Project, Refused, read          # noqa: E402
 
 try:
     sys.path.append(KIT)
@@ -47,23 +48,38 @@ def page() -> str:
         return INCLUDE.sub(part, f.read())
 
 
-def _last_file():
-    return os.path.join(PROJECTS, "last.json")
-
-
-def _remember(folder: str):
-    write(_last_file(), {"folder": folder})
+def data_root() -> str:
+    """Where the recovery folders are."""
+    return os.environ.get("MT_DATA") or os.path.join(PROJECTS, "_recovery")
 
 
 def state(body) -> dict:
-    last = None
-    try:
-        last = read(_last_file())["folder"]
-        if not os.path.isfile(os.path.join(last, "project.json")):
-            last = None
-    except (OSError, ValueError, KeyError):
-        pass
-    return {"last": state.start or last, "projects_dir": PROJECTS, "defaults": service.DEFAULTS, "job": _job_of_active()}
+    """The project to show: the recovery copy of the last one (with its unsaved work), else a new one.
+    A project named on the command line is opened once."""
+    root, note = data_root(), None
+    start, state.start = state.start, None
+    with service.lock:
+        folder = projectfile.current(root)
+        if start:
+            have = folder and projectfile.info(folder)
+            if not (have and have["work"] and have["file"] and os.path.normcase(have["file"]) == os.path.normcase(start)):
+                try:
+                    p = projectfile.open_path(root, start)
+                    projectfile.switch(root, p)
+                    folder = p.folder
+                except Refused as e:
+                    note = str(e)
+        if not folder:
+            p = None
+            try:                                                    # the folder project of the version before
+                p = projectfile.open_path(root, read(os.path.join(PROJECTS, "last.json"))["folder"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            p = p or projectfile.new(root)
+            projectfile.switch(root, p)
+            folder = p.folder
+        have = projectfile.info(folder)
+    return {"last": folder, "note": note, "restored": have["work"], "projects_dir": PROJECTS, "defaults": service.DEFAULTS, "job": _job_of_active()}
 
 
 state.start = None
@@ -78,22 +94,28 @@ def _p(body) -> Project:
     return Project.open(body.get("project"))
 
 
-def _new(body):
-    p = Project.create(body.get("folder"), body.get("name"))
-    _remember(p.folder)
-    return service.project_view(p)
+def _take(make) -> dict:
+    """New / Open: refused while a level is meshed, so the job never loses its folder."""
+    if service.active_job():
+        raise Refused("a level is still being meshed: wait for it or cancel it first", 409)
+    with service.lock:
+        p = make()
+        projectfile.switch(data_root(), p)
+        return service.project_view(p)
 
 
-def _open(body):
-    p = Project.open(body.get("folder"))
-    _remember(p.folder)
-    return service.project_view(p)
+def _save(body) -> dict:
+    with service.lock:
+        p = _p(body)
+        done = projectfile.save(p, body.get("path"))
+        return {**done, "name": p.meta()["name"]}
 
 
 ROUTES = {
     "state": state,
-    "project/new": _new,
-    "project/open": _open,
+    "project/new": lambda b: _take(lambda: projectfile.new(data_root())),
+    "project/open": lambda b: _take(lambda: projectfile.open_path(data_root(), b.get("path") or b.get("folder"))),
+    "project/save": _save,
     "project/view": lambda b: service.project_view(_p(b)),
     "project/rename": lambda b: service.rename(_p(b), b.get("name")) or service.project_view(_p(b)),
     "load/model": lambda b: service.load_model(_p(b), b.get("path")),
@@ -171,7 +193,11 @@ class Handler(BaseHTTPRequestHandler):
             route = ROUTES.get(self.path[len("/api/"):]) if self.path.startswith("/api/") else None
             if not route:
                 return self._json(404, {"error": "not found"})
-            self._json(200, route(body))
+            done = route(body)
+            folder = done.get("folder") or body.get("project") if isinstance(done, dict) else None
+            if folder and projectfile.info(folder):                # the saved / not saved dot
+                done["_file"] = projectfile.info(folder)
+            self._json(200, done)
         except Refused as e:
             self._json(e.status, {"error": str(e), **e.extra})
         except KeyError as e:

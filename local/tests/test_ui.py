@@ -68,9 +68,8 @@ def test_every_command(served):
             page.wait_for_function(SAID, arg=text, timeout=timeout)
 
         # New Project (F4), Import the three files
-        os.environ["WDT_PICK"] = str(tmp / "proj")        # restored by monkeypatch at the end
         page.keyboard.press("F4")
-        page.wait_for_function("MT.project && MT.project.name === 'proj'")
+        page.wait_for_function("MT.project && MT.project.name === 'Untitled'")
         page.keyboard.press("Control+Shift+I")
         for box, name, done in (("mtImpModel", "demo.accdb", "L02:"), ("mtImpP3d", "demo.accdb", "P3D columns"), ("mtImpText", "demo.$et", "opening(s)")):
             page.fill("#" + box, str(data / name))
@@ -78,6 +77,9 @@ def test_every_command(served):
             page.wait_for_function("t => document.getElementById('mtImported').textContent.includes(t)", arg=done)
         shot("import")
         page.keyboard.press("Escape")
+        os.environ["WDT_PICK"] = str(tmp / "proj_FloorMesh.json")     # the first Save asks for the file; restored by monkeypatch
+        page.keyboard.press("Control+s")
+        page.wait_for_function("MT.project.name === 'proj' && document.getElementById('mtStat').textContent === 'Saved'")
 
         # settings: fixed density; tick one opening; a slab type that is not meshed
         page.click("[data-act=expand]")
@@ -129,7 +131,7 @@ def test_every_command(served):
         page.keyboard.press("Control+Shift+E")
         page.click("#mtExpGo")
         page.wait_for_function("document.getElementById('mtExpOut').textContent.startsWith('Written')")
-        assert list((tmp / "proj" / "exports").glob("mesh_L02_run*.xlsx"))
+        assert list((tmp / "exports").glob("mesh_L02_run*.xlsx"))
         page.keyboard.press("Escape")
 
         # copy the mesh to the other level
@@ -170,7 +172,7 @@ def test_every_command(served):
         page.click("#tab-export .x")
         assert page.locator("#tab-export").count() == 0 and page.locator("#tab-import").count() == 1
 
-        # reopening the folder shows the same project
+        # a reload comes back to the same project
         page.reload()
         page.wait_for_selector("body[data-ready]")
         page.wait_for_function("MT.project && MT.project.name === 'proj' && MT.view")

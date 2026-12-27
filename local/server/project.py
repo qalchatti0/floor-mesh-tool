@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -49,6 +50,29 @@ def write(path, value):
             if k == 19:
                 raise
             time.sleep(0.1)
+
+
+# ---- the recovery folder's change counter (projectfile.py): every write of the store counts --------------------
+_count = threading.Lock()
+
+
+def recovery_info(folder: str) -> dict | None:
+    try:
+        return read(os.path.join(folder, "recovery.json"))
+    except (OSError, ValueError):
+        return None
+
+
+def set_recovery(folder: str, value: dict):
+    with _count:
+        write(os.path.join(folder, "recovery.json"), value)
+
+
+def touch(folder: str):
+    with _count:
+        q = recovery_info(folder)
+        if q is not None:
+            write(os.path.join(folder, "recovery.json"), {**q, "changes": q["changes"] + 1})
 
 
 def four_nodes(run: dict):
@@ -96,7 +120,10 @@ class Project:
         return read(self.file)
 
     def save(self, meta: dict):
+        if os.path.isfile(self.file) and read(self.file) == meta:
+            return
         write(self.file, meta)
+        touch(self.folder)
 
     def take_id(self, kind: str) -> int:
         m = self.meta()
@@ -124,6 +151,7 @@ class Project:
     def add_floor(self, floor: dict) -> int:
         fid = self.take_id("floor")
         write(self._floor_file(fid), floor)
+        touch(self.folder)
         return fid
 
     def delete_floor(self, floor_id):
@@ -131,6 +159,7 @@ class Project:
         for rid in self.run_ids(floor_id):
             os.remove(self._run_file(floor_id, rid))
         os.remove(self._floor_file(floor_id))
+        touch(self.folder)
 
     # ---- lists ----------------------------------------------------------------------------------------------------
     def list_of(self, kind: str, list_id=None):
@@ -155,6 +184,7 @@ class Project:
         lst = found or {"id": self.take_id(kind), "source_sha256": sha, "stories": stories}
         lst.update(source_filename=source_filename, uploaded_at=now())
         write(os.path.join(d, f"{kind}_{lst['id']}.json"), lst)
+        touch(self.folder)
         m = self.meta()
         m["current"][kind] = lst["id"]
         self.save(m)
@@ -190,6 +220,7 @@ class Project:
         if os.path.exists(path):
             raise Refused(f"run file {path} is already there; nothing was written over", 500)
         write(path, {**run, "id": rid, "floor_id": floor_id, "created_at": now()})
+        touch(self.folder)
         return rid
 
     def save_edit(self, run: dict):
@@ -199,6 +230,8 @@ class Project:
             raise Refused("only an edited mesh may be saved again", 500)
         four_nodes(run)
         write(path, run)
+        touch(self.folder)
 
     def delete_run(self, run_id):
         os.remove(self._run_file(self.floor_of_run(run_id), run_id))
+        touch(self.folder)

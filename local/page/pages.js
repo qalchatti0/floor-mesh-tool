@@ -64,8 +64,7 @@ function importPage(el){
 }
 function exportDir(){
   const s = MT.project.settings; if(s.export_dir) return s.export_dir;
-  const file = MT.project.folder + (MT.project.folder.includes('\\') ? '\\x' : '/x');
-  return file.replace(/[\\/][^\\/]*$/, '') + (file.includes('\\') ? '\\exports' : '/exports');
+  const d = fileDir(); return d ? d + (d.includes('\\') ? '\\exports' : '/exports') : '';
 }
 function exportPage(el){
   el.appendChild(E2('h2', {text:'Export'}));

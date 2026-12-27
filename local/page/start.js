@@ -37,7 +37,10 @@ function bars(){
     file:{import:() => openPage('import'), export:() => openPage('export')},
     edit:{select:() => CMD.start('select'), del:() => CMD.start('delete'), undo:() => CMD.start('undo'), redo:() => CMD.start('redo')}}));
   /* dirty() false: unsaved work is asked about in the command line, never in a box (newProject) */
-  TKFile.install({name:() => '', dir:() => '', setDir:() => {}, dirty:() => false, open:() => openProject(), newProject:() => newProject(),
+  TKFile.install({name:() => stem(), dir:() => fileDir(), setDir:() => {}, dirty:() => false, hasServer:() => true, startDir:() => MT.projectsDir,
+    write:(name, dir) => saveProject(dir + (dir.includes('\\') ? '\\' : '/') + name + '.json'),
+    pickSave:async (start, name) => { const r = await api('pick', {kind:'saveas', start, name:(MT.file.file ? name : MT.project.name + '_FloorMesh') + '.json'});
+      if(r && r.path){ const path = /\.json$/i.test(r.path) ? r.path : r.path + '.json'; return {path}; } return {path:''}; }, open:() => openProject(), newProject:() => newProject(),
     toast:(m, bad) => { if(!/^New project/.test(m)) say(m, bad); }});
   $('mtMenus').querySelectorAll('.tkm-m').forEach(m => m.id = 'tkm-m-' + m.dataset.menu);
   TKPop.install({drawings:'#mtView'});
@@ -46,7 +49,10 @@ function bars(){
   const s = await TK.api('/api/state', {});
   if(!s || s.error) return say((s && s.error) || 'The server does not answer: start the tool from its .bat.', true);
   MT.defaults = s.defaults; MT.projectsDir = s.projects_dir;
-  if(s.last){ const v = await api('project/open', {folder:s.last}); if(v) await setProject(v); else render(true); } else render(true);
+  const v = await api('project/view', {project:s.last});
+  if(v) await setProject(v); else render(true);
+  if(s.note) say(s.note, true);
+  if(v && s.restored) say(`Came back to the work not yet saved in ${MT.file.file || v.name}. Ctrl+S saves it.`);
   if(s.job){ MT.job = s.job; watchJob(); }
   document.body.dataset.ready = '1';
 })();

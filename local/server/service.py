@@ -18,7 +18,7 @@ import engine_bridge as eng
 import etabs_text as et
 import export_etabs
 import opening_list as ol
-from project import Project, Refused
+from project import Project, Refused, recovery_info
 
 lock = threading.RLock()               # project files are written by one thread at a time
 
@@ -623,7 +623,13 @@ def export_xlsx(p: Project, run_id, path: str | None = None) -> dict:
         raise Refused("only a succeeded run can be exported")
     floor = floor_of_run(p, fid, run)
     safe = re.sub(r"[^A-Za-z0-9]+", "_", floor["story_label"])
-    path = path or os.path.join(settings(p)["export_dir"] or os.path.join(p.folder, "exports"), f"mesh_{safe}_run{run_id}.xlsx")
+    folder = settings(p)["export_dir"]
+    if not folder:                       # beside the saved project file; the recovery folder is no place for a deliverable
+        q = recovery_info(p.folder)
+        if q and not q["file"] and not path:
+            raise Refused("save the project first, or type the Excel file path")
+        folder = os.path.join(os.path.dirname(q["file"]) if q and q["file"] else p.folder, "exports")
+    path = path or os.path.join(folder, f"mesh_{safe}_run{run_id}.xlsx")
     if not path.lower().endswith(".xlsx"):
         path += ".xlsx"
     data = export_etabs.build_workbook(floor, run)

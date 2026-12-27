@@ -7,7 +7,7 @@ const MT = {
   tab:'auto', page:null, pages:[], panel:true, ortho:false, snap:true, show:{thickness:true, loads:true},
   layers:{shells:true, offslab:false, walls:true, beams:true, columns:true, leftout:true, openings:true, mesh:true},
   open:{settings:true, cmd:true},   /* panel sections that are unfolded */
-  ask:null, defaults:{}, projectsDir:''
+  ask:null, defaults:{}, projectsDir:'', file:{file:null, work:false, dirty:true}   /* the project file and the dot */
 };
 const $ = id => document.getElementById(id);
 const esc = s => TK.esc(String(s == null ? '' : s));
@@ -16,6 +16,7 @@ const clock = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.round(s
 /* every server call: a refusal comes back as {error}; it is shown in the command line and null is returned */
 async function api(route, body, quiet){
   const r = await TK.api('/api/' + route, Object.assign({project:MT.project && MT.project.folder}, body || {}));
+  if(r && r._file){ MT.file = r._file; showDot(); }
   if(r && r.error && !quiet){ say(r.error, true); return null; }
   return r;
 }
@@ -46,17 +47,34 @@ function ask(text){
 function busy(){ if(!(MT.job && MT.job.state === 'RUNNING')) return false; say(MT.job.story_label + ' is still being meshed. Wait for it or cancel it first.', true); return true; }
 async function pickPath(kind, types){
   say('A Windows dialog is open (it may be behind the browser)');
-  const r = await api('pick', {kind, types, start:(MT.project && MT.project.folder) || MT.projectsDir});
+  const r = await api('pick', {kind, types, start:fileDir() || MT.projectsDir});
   if(!r) return ''; if(!r.path) say('Cancelled'); return r.path || '';
 }
+/* New / Open with unsaved work: asked in the command line. true = go on. */
+async function mayLeave(){
+  if(!MT.file.work) return true;
+  const a = await ask('Save first?');
+  return a === 'y' ? await TKFile.save() : a === 'n';
+}
 async function newProject(){
-  if(busy()) return;
-  const f = await pickPath('folder'); if(!f) return; const v = await api('project/new', {folder:f}); if(v) await setProject(v);
+  if(busy() || !await mayLeave()) return;
+  const v = await api('project/new'); if(v){ await setProject(v); say('New project. The first Save asks for its file.'); }
 }
 async function openProject(){
-  if(busy()) return;
-  const f = await pickPath('folder'); if(!f) return; const v = await api('project/open', {folder:f}); if(v) await setProject(v);
+  if(busy() || !await mayLeave()) return;
+  const f = await pickPath('file', [['Floor Mesh project', '*.json']]); if(!f) return;
+  const v = await api('project/open', {path:f}); if(v) await setProject(v);
 }
+async function saveProject(path){
+  const r = await TK.api('/api/project/save', {project:MT.project && MT.project.folder, path});
+  if(!r || r.error) throw new Error((r && r.error) || 'the server does not answer');
+  if(r._file) MT.file = r._file;
+  MT.project.name = r.name; showName(); showDot(); if(MT.page === 'export') openPage('export');
+  return {file:r.file};
+}
+const stem = () => (MT.file.file || '').replace(/^.*[\\/]/, '').replace(/\.json$/i, '');
+const fileDir = () => MT.file.file ? MT.file.file.replace(/[\\/][^\\/]*$/, '') : '';
+function showDot(){ const d = $('mtStat'); d.innerHTML = '<i></i>' + (MT.file.dirty ? 'Not saved' : 'Saved'); d.classList.toggle('dirty', MT.file.dirty); }
 async function setProject(v){
   CMD.leave();
   MT.project = v; MT.floorId = null; MT.view = null; MT.run = null; MT.history = {}; MT.compare = null; MT.compareIds = []; MT.pending = []; MT.layout = null;
@@ -64,7 +82,7 @@ async function setProject(v){
   fillLevels();
   if(v.floors.length) await showFloor(v.floors[0].id); else render(true);
 }
-function showName(){ const p = MT.project; $('mtProj').textContent = p ? p.name : ''; $('mtProj').title = p ? p.folder : ''; }
+function showName(){ const p = MT.project; $('mtProj').textContent = p ? p.name : ''; $('mtProj').title = MT.file.file || ''; }
 async function refreshProject(){ const v = await api('project/view'); if(!v) return false; MT.project = v; showName(); fillLevels(); return true; }
 function fillLevels(){
   const s = $('mtFloor'); s.innerHTML = '';
