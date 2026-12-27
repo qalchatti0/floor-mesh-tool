@@ -89,9 +89,11 @@ def check(p, run_id) -> list:
             params = rings.params_of(run.get("params"))
             from app.tune import broken_rules
             broken = broken_rules(m, params)
-        note = " (measured on the finished elements only)" if run.get("unfinished") else ""
+        # an element without 4 corners is not measured, so its area would read as slab that is not meshed
+        part = any(len(e["nodes"]) != 4 for e in run["elements"])
         for line in broken:
-            add("rule", line + note)
+            if not (part and line.startswith(("area off", "slab not meshed"))):
+                add("rule", line + (" (measured on the finished elements only)" if part else ""))
 
     def model():
         for message, at, key in etabs_model.problems(floor, run, newer_upload(p, p.floor_of_run(run_id))):

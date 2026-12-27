@@ -22,11 +22,40 @@ Under it the command line: every message and question (Y / N / Esc). On the righ
 
 New {F4} > Import {Ctrl+Shift+I}: the model export (.accdb), the P3D export for columns, the ETABS text (.$et) for
 openings > pick a floor > Run Mesh {R}. Columns that look like recorders or dummies are asked about in the command
-line before a run; none is removed without your answer. Every run is kept in the project. Export {Ctrl+Shift+E}
-writes the Excel tables.
+line before a run; none is removed without your answer. Every run is kept in the project.
 
 Undo Auto Mesh goes back to the slab as it was before the run; the edits after it go with it, and Redo {Ctrl+Y} brings
 them back.
+
+## Export {Ctrl+Shift+E}
+
+Check Before Export lists the folded elements and those with no area, the unfinished places, the rules the mesh breaks and
+what the model file would get wrong (over an opening, off the slab, a column or wall end without a node, a newer upload of the
+level ...). A click goes to the place; red rings mark them until the next edit or Esc. It never blocks an export.
+
+- Excel Tables For ETABS: the five tables, a sheet "Check" with the same list, and a README sheet. Unfinished meshes are written too.
+- ETABS Model File: `{Level}_run{n}.json` (csi-model/1) for the CSI bridge. **Not tried in ETABS.** A port of the web app's
+  export (branch `build/etabs-model-export`); what that one refuses is a line of the check here. An element with no area is
+  not written.
+
+A drawn element is written with the nodes of mesh lines that stop on a wall on its sides, so its neighbours stay connected.
+A mesh of the engine is written as the engine stores it, 4 corners each.
+
+## ETABS tables
+
+How `Floor Object Connectivity` takes other than 4 corners.
+
+Proven, from what ETABS itself exported (108 Access exports with 1,063 floor objects of 5 to 71 corners, and one Excel export of
+all tables):
+- 4 corners a row. The next row repeats `Unique Name`, has `Order` 2, 3 ... and the next corners; `Story`, `FloorBay`,
+  `Perimeter`, `Area` and `GUID` are blank there, and unused `UniquePt` cells too.
+- The area assignment tables have one row per floor object, however many corners it has.
+- The text model (.$et) holds floors with 3, 5, 6 and 9 points.
+
+Assumed:
+- ETABS imports these rows as it exports them. No import was tried.
+- A triangle is one row with `UniquePt4` blank: no exported table with a triangle was found.
+- `Order` 1 on a one-row floor is accepted (ETABS exports it blank).
 
 ## Project file
 

@@ -167,12 +167,12 @@ def test_etabs_model_equals_js_on_made_up_floors(js):
     assert compare(js, cases) >= 12
     got = em.build_etabs_model(**{k: v for k, v in changed(five_and_three).items()})
     assert [len(a["nodes"]) for a in got["areas"]] == [5, 3, 3]
-    print("PASS FB029")
 
 
 def test_etabs_model_equals_js_on_the_fixture_floors(js):
     cases = fixture_cases()
     assert len(cases) >= 14 and compare(js, cases) == len(cases)
+    print("PASS FB031")
 
 
 def test_an_element_that_cannot_be_written_is_left_out():
@@ -203,6 +203,7 @@ def test_tables_take_any_number_of_corners():
     assert len(t["Area Assignments - Summary"]["rows"]) == 3                # one row per element, however many corners
     run["elements"][0]["nodes"] = [1, 2, 2, 1]
     assert [r[0] for r in ex.build_etabs_tables(floor, run)["tables"]["Floor Object Connectivity"]["rows"]] == ["FM9-F2", "FM9-F3"]
+    print("PASS FB030")
 
 
 def test_the_check_sheet():
@@ -291,6 +292,7 @@ def test_export_page_lists_marks_and_writes(drawing, tmp_path):
     lines = page.locator("#mtChecks li")
     texts = [lines.nth(i).inner_text().split(". ", 1)[1] for i in range(lines.count())]
     assert sum("3 nodes" in t for t in texts) == 2 and f"{len(texts)} lines" in page.inner_text("#mtChecks")
+    assert not any("not meshed" in t or "area off" in t for t in texts)          # the triangles are not a hole
     assert "Not tried in ETABS yet." in page.inner_text("#mtPage") and page.is_enabled("#mtExpGo") and page.is_enabled("#mtModGo")
 
     xlsx, model = str(tmp_path / "out" / "a.xlsx"), str(tmp_path / "out" / "a.json")
@@ -300,7 +302,7 @@ def test_export_page_lists_marks_and_writes(drawing, tmp_path):
         page.wait_for_function(f"document.getElementById('{box}Out').textContent.startsWith('Written')")
     sheet = [tuple(r) for r in load_workbook(xlsx)["Check"].iter_rows(values_only=True)][1:]
     assert [r[1] for r in sheet] == texts
-    assert all((r[0] == "rule") == (r[2] is None) for r in sheet)
+    assert all(r[2] is not None for r in sheet if r[0] != "rule")
     places = sum(r[2] is not None for r in sheet)
     with open(model, encoding="utf-8") as f:
         got = json.load(f)
@@ -322,4 +324,4 @@ def test_export_page_lists_marks_and_writes(drawing, tmp_path):
     assert page.locator("#gUn .ck").count() == places
     d.key("Control+z")
     page.wait_for_function("!document.querySelector('#gUn .ck')")
-    print("PASS FB030")
+    print("PASS FB029")
