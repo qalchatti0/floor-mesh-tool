@@ -9,10 +9,10 @@ from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from conftest import load
-from app.engine import Params, mesh_floor
+from app.engine import Params, mesh_floor, over_openings
 from app.mapping import map_mesh
 from app.models import MeshParams
-from app.slab import prepare
+from app.slab import _not_reached, prepare
 
 
 def floor_of(rects, cols=(), segs=(), openings=()):
@@ -523,3 +523,21 @@ def test_no_thin_strip_beside_a_hole_between_the_slab_objects():
     f = floor_of([(0, 0, 1200, 300, "A"), (0, 300, 30, 600, "A"), (230, 300, 1200, 600, "A"), (0, 600, 1200, 900, "A")], cols)
     now = slab(prepare(f, Params(edge_tol=24.0))[0])
     assert Polygon(now.interiors[0]).distance(now.exterior) >= 24.0 - 0.1
+
+
+def test_a_column_the_edge_did_not_reach_has_a_reason_of_its_own():
+    """Both columns stand on left-out slab. One is far from the slab that stays; the edge may go out to the other one, and here it cannot."""
+    far = floor_of([(0, 0, 800, 800, "A"), (800, 0, 1600, 800, "DummySlab")], [*GRID, (860, 200)])
+    _, notes = prepare(far, Params(exclude_sections=["DummySlab"], edge_tol=12.0))
+    assert [n["reason"] for n in notes if n["kind"] == "COLUMN"] == ["stands on slab that is left out: no node for it"]
+    near = floor_of([(0, 0, 800, 800, "A")], [(400, 400), (820, 400)], [(815, 100, 815, 300)])
+    notes = []
+    kept = _not_reached(near, {("COLUMN", "C1"), ("WALL", "W0")}, notes)
+    assert [c["uid"] for c in kept["plan_columns"]] == ["C0"] and kept["plan_segments"] == []
+    assert [n["uid"] for n in notes] == ["C1", "W0"] and all("the mesh edge did not reach it" in n["reason"] for n in notes)
+
+
+def test_an_empty_trial_covers_no_opening():
+    """A target floor stopped the engine when a trial had no element left."""
+    holes = [Point(0, 0).buffer(5), Point(50, 0).buffer(5)]
+    assert over_openings({}, [], holes) == [0.0, 0.0] and over_openings({}, [], holes, each=True) == [[], []]

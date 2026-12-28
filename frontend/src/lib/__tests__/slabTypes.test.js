@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultOffSections, leftOutParts, leftOutUids, nothingToMesh, slabExclusions, slabTypes, toggle } from '../slabTypes.js'
+import { defaultOffSections, leftOutParts, leftOutUids, nothingToMesh, offOfRun, slabExclusions, slabTypes, toggle } from '../slabTypes.js'
 
 const s = (uid, section, area = 14400) => ({ uid, label: `L${uid}`, section, area })
 const floor = { shells: [s('1', 'A', 28800), s('2', 'DummySlab'), s('3', 'A'), s('4', 'B dummy')] }
@@ -15,6 +15,13 @@ describe('slab types', () => {
   })
   it('a shell is left out by its section or picked on its own', () => {
     expect([...leftOutUids(floor, ['DummySlab'], ['3'])].sort()).toEqual(['2', '3'])
+  })
+  it('shades again what the stored run left out', () => {
+    const off = offOfRun({ exclude_sections: ['DummySlab'], exclude_slab_uids: [3] })
+    expect([...leftOutUids(floor, off.sections, off.uids)].sort()).toEqual(['2', '3'])
+    expect(offOfRun({ exclude_sections: [], exclude_slab_uids: [] })).toEqual({ sections: [], uids: [] })
+    expect(offOfRun({ exclude_sections: [] })).toBe(null)
+    expect(offOfRun(null)).toBe(null)
   })
   it('names the picked parts; a uid of another floor is ignored', () => {
     expect(leftOutParts(floor, ['3', '99'])).toEqual([{ uid: '3', label: 'L3', section: 'A', sqft: 100 }])

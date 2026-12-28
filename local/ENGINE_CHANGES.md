@@ -1,15 +1,14 @@
 # What the engine needs (for the person who keeps mesh-service)
 
-The local tool imports `mesh-service/app` as it is (engine 9e19058). Nothing there was changed by the tool.
+The local tool imports `mesh-service/app` as it is.
 
-1. **`MeshParams` has no `wall_stops`.** `engine.Params` has it. For a run the local tool passes it past the model to `main.build`
-   (`server/engine_bridge.ENGINE_ONLY`). `POST /mesh`, `/map` and so the web app cannot switch it off; a mesh copied to another level
-   is made and measured with it on. Wanted: the field in `MeshParams`.
-2. **One note for two cases.** A column that goes with left-out slab and one beside it that the mesh edge could not reach both read
-   "stands on slab that is left out: no node for it" (`app/slab.py`). The tool tells them apart by the distance from the slab that stays
-   (`service.left_out_report`, up to `slab.REACH` = not reached). Wanted: a reason of its own for "not reached".
-3. **The reach is not exported as a setting.** The tool uses `slab.REACH` to know which columns a run may still use (`service.on_left_out`).
-4. **A trial with no element stops the engine.** `engine.over_openings` builds polygons from the element list; with an empty list numpy gives
-   one dimension and shapely raises "linearrings: Input operand 0 does not have enough dimensions". Seen on a target floor with its
-   smallest slab type and one single slab part left out. The tool shows "the mesh process stopped"; no mesh is stored. Wanted: `if not holes
-   or not len(quads)` at the top, with zeros as the answer.
+Done on 2026-12-27 (branch `l55/engine`), no mesh changes with the default settings:
+
+1. `MeshParams` has `wall_stops`: `POST /mesh`, `/map` and a copy to another level use it, and the run echoes it.
+2. A column or wall on left-out slab that the mesh edge could have gone out to and did not has a reason of its own ("close to the slab that
+   stays, but the mesh edge did not reach it"). It still starts with "stands on slab that is left out".
+3. A trial with no element left covers no opening (`engine.over_openings`). Before, it stopped the engine: target floor "base" with its
+   smallest slab type and one single slab part left out.
+4. The web app shades what the last run left out after a reload (`slabTypes.offOfRun`).
+
+Stays as it is: the tool reads `slab.REACH` for the columns a run may still use. It is a constant, not a setting.

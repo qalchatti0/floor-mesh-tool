@@ -2782,6 +2782,8 @@ def over_openings(xy, quads, holes, each=False):
     """Area of the mesh over each of these polygons: [sq in], one number per polygon (each=True: one list per polygon with every element's area)."""
     if not holes:
         return []
+    if not len(quads):                                   # a trial with no element left covers nothing
+        return [[] if each else 0.0 for _ in holes]
     polys = shapely.make_valid(shapely.polygons([[xy[u] for u in q] for q in quads]))          # a trial move can twist an element
     out = []
     for h in holes:

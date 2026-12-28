@@ -87,6 +87,7 @@ class MeshParams(BaseModel):
     mesh_core_slab: bool = True                        # False removes the slab inside cores that hold no wall / beam / column
     edge_max_side: float = Field(565.0, ge=300, le=1000)   # in: longest side of an element on the mesh edge
     min_strip: float = Field(200.0, ge=50, le=400)         # in: a strip narrower than this is a thin strip
+    wall_stops: bool = True                            # a mesh line may stop at a wall (engine.Params.wall_stops)
 
 
 class MeshRequest(BaseModel):

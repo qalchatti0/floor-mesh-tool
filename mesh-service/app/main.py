@@ -31,7 +31,7 @@ def build(floor: dict, pr: dict, auto: bool) -> dict:
     result = auto_tune(floor, params) if auto else mesh_floor(floor, params)
     # the engine's params echo predates the user settings; keep them on the run so a copy to another level uses the same ones
     if "params" in result:
-        result["params"].update({k: pr[k] for k in ("mesh_core_slab", "edge_max_side", "min_strip")})
+        result["params"].update({k: pr[k] for k in ("mesh_core_slab", "edge_max_side", "min_strip", "wall_stops") if k in pr})
     if result.get("status") == "SUCCEEDED":          # the rules this mesh breaks, in words, for the run report
         result["metrics"]["broken_rules"] = broken_rules(result["metrics"], params)
     return result
