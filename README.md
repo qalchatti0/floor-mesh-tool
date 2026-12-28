@@ -10,6 +10,7 @@ Built as a Springboard Software Engineering capstone, on a real high-rise model
 that is otherwise done by hand.
 
 **Live app:** https://fmt-app.onrender.com (free hosting: the first load takes about a minute, and the first mesh run may need a retry while the mesh service wakes).
+**Local tool (no login, projects as folders):** see [local/README.md](local/README.md).
 
 ![meshed floor](docs/floor_p03_meshed.png)
 
