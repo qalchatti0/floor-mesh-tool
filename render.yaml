@@ -22,6 +22,9 @@ services:
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
+    envVars:
+      - key: MESH_TUNE_WORKERS
+        value: "1"           # a free instance has a fraction of one core and 512 MB: no worker processes
 
   - type: web
     name: fmt-app
@@ -40,7 +43,7 @@ services:
       - key: MESH_SERVICE_URL
         sync: false          # fmt-mesh public https URL: free services get no private-network traffic
       - key: MESH_TIMEOUT_MS
-        value: "120000"
+        value: "290000"
       - key: ANTHROPIC_API_KEY
         sync: false          # set by hand in the Render dashboard, never in this file
       - key: OPENAI_API_KEY

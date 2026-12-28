@@ -26,7 +26,7 @@ popd
 echo.
 echo === mesh engine (pytest) ===
 pushd mesh-service
-.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m pytest -q -n 16 --dist loadgroup
 popd
 
 echo.

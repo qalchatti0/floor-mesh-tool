@@ -79,6 +79,25 @@ export async function listRuns(db, floorId, page = 0, perPage = 20) {
   return rows
 }
 
+// Level mapping: for every OTHER floor of the same project, its newest successful run.
+export async function listMapSources(db, floorId) {
+  const { rows } = await db.query(
+    `SELECT DISTINCT ON (f.id) f.id AS floor_id, f.story_label, r.id AS run_id, r.element_count, r.created_at
+       FROM floors f JOIN mesh_runs r ON r.floor_id = f.id AND r.status = 'SUCCEEDED'
+      WHERE f.project_id = (SELECT project_id FROM floors WHERE id = $1) AND f.id <> $1
+      ORDER BY f.id, r.created_at DESC, r.id DESC`, [floorId])
+  return rows.map((r) => ({ ...r, floor_id: Number(r.floor_id), run_id: Number(r.run_id) }))
+}
+
+// How long the last run of this floor took, for the progress line (null = never timed).
+export async function lastRunSeconds(db, floorId, autoTune) {
+  const { rows } = await db.query(
+    `SELECT (params->>'run_seconds')::float8 AS s FROM mesh_runs
+      WHERE floor_id = $1 AND auto_tuned = $2 AND status = 'SUCCEEDED' AND params ? 'run_seconds'
+      ORDER BY id DESC LIMIT 1`, [floorId, !!autoTune])
+  return rows[0]?.s ?? null
+}
+
 export async function getRun(db, runId) {
   const { rows: [r] } = await db.query('SELECT * FROM mesh_runs WHERE id = $1', [runId])
   if (!r) throw new ExpressError('mesh run not found', 404)

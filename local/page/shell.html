@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floor Mesh Tool</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+<!--#kit dist/toolkit.css-->
+<!--#include style.css-->
+</style>
+</head>
+<body class="tk-body">
+<header id="mtTitle"><b>Floor Mesh Tool</b><span id="mtProj"></span><nav id="mtTabs"></nav><span id="mtStat"></span></header>
+<div id="mtCmdRow"><span id="mtMenus"></span><select id="mtFloor" title="Floor"></select><span id="mtBar"></span></div>
+<main id="mtWork">
+  <section id="mtCard">
+    <div id="mtCardHead"><b id="mtName"></b><span id="mtAt"></span><span id="mtLay"></span></div>
+    <div id="mtView" tabindex="0"><svg id="mtSvg" xmlns="http://www.w3.org/2000/svg"></svg><div id="mtTyped" hidden></div></div>
+    <div id="mtLine"><div id="mtLog" aria-live="polite"></div><div id="mtPrompt"></div></div>
+  </section>
+  <button type="button" id="mtPanelBar" title="Panel (P)"></button>
+  <aside id="mtSide"></aside>
+</main>
+<div id="mtPage" hidden></div>
+<script>
+<!--#kit dist/toolkit.js-->
+</script>
+<script>
+<!--#kit filecmd.js-->
+</script>
+<script>
+<!--#kit popclose.js-->
+</script>
+<script>
+<!--#include app.js-->
+<!--#include mesh.js-->
+<!--#include draw.js-->
+<!--#include plan.js-->
+<!--#include panel.js-->
+<!--#include cmd.js-->
+<!--#include cmds.js-->
+<!--#include cmds2.js-->
+<!--#include doc.js-->
+<!--#include optimize.js-->
+<!--#include pages.js-->
+<!--#include start.js-->
+</script>
+</body>
+</html>

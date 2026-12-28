@@ -18,6 +18,7 @@ import { Stage, Layer, Line, Circle, Rect } from 'react-konva'
 import {
   fitToBox, worldToScreen, screenToWorld, zoomAt, panBy,
 } from '../lib/viewTransform.js'
+import { openingAt } from '../lib/openings.js'
 import { buildPointIndex, shellToScreenPoints, findShellAt, meshToScreen, sectionColor } from '../lib/floorGeometry.js'
 
 // Colours kept in one object so the mesh overlay in Phase 4 can match them.
@@ -28,10 +29,15 @@ const COLOR = {
   wall: '#c0392b',
   beam: '#8e44ad',
   column: '#1a6b1a',
+  leftOut: '#d9730d',
+  recorder: '#9aa3ae',
   boundary: '#334',
   mesh: '#2b4a6f',
   editAdd: '#0a8f3c',
   editRemove: '#c0392b',
+  openingOn: '#223',
+  openingOff: '#8a94a6',
+  shellOff: '#d4d6da',
 }
 
 export default function PlanCanvas({
@@ -44,7 +50,14 @@ export default function PlanCanvas({
   editAxis = null,      // 'X' | 'Y' | null - when set, a click proposes a line edit
   editType = 'ADD',
   onPickLine = null,    // callback({ axis, coordinate, edit_type })
+  columns = floor.plan_columns,   // the columns the mesh uses (solid dots)
+  leftOut = [],         // columns that are not used (hollow rings; grey = recorder frames)
   lineEdits = [],       // pending + stored edits, drawn as dashed full-span lines
+  openings = [],        // slab openings of this level {uid, vertices, area}
+  ticked = [],          // the uids that the next run cuts out
+  onToggleOpening = null,   // callback(uid); null = a click changes nothing
+  offShells = new Set(),    // uids of the slabs that are not meshed: faded, never hidden
+  onPickShell = null,       // callback(shell) - when set, a click picks a slab part
 }) {
   // ---- view state -------------------------------------------------------
   // `view` is the ONLY state that pan and zoom touch. The floor data is never
@@ -95,10 +108,19 @@ export default function PlanCanvas({
     return { seg: g, pts: [x1, y1, x2, y2] }
   }), [floor, view])
 
-  const colDots = useMemo(() => floor.plan_columns.map((c) => {
+  const colDots = useMemo(() => columns.map((c) => {
     const [x, y] = worldToScreen(c.x, c.y, view)
     return { col: c, x, y }
-  }), [floor, view])
+  }), [columns, view])
+
+  const leftDots = useMemo(() => leftOut.map((c) => {
+    const [x, y] = worldToScreen(c.x, c.y, view)
+    return { col: c, x, y }
+  }), [leftOut, view])
+
+  const openingPolys = useMemo(() => openings.map((o) => ({
+    uid: o.uid, on: ticked.includes(o.uid), pts: o.vertices.flatMap(([x, y]) => worldToScreen(x, y, view)),
+  })), [openings, ticked, view])
 
   const meshPolys = useMemo(() => meshToScreen(mesh, view), [mesh, view])
 
@@ -148,12 +170,25 @@ export default function PlanCanvas({
     dragRef.current = null
     downRef.current = null
     setPanning(false)
-    if (!start || !editAxis || !onPickLine) return
+    const picking = editAxis && onPickLine
+    const slab = !editAxis && onPickShell
+    const toggling = !editAxis && onToggleOpening && layers.openings && !slab     // picking a line or a slab part wins over ticking an opening
+    if (!start || !(picking || toggling || slab)) return
     const moved = Math.hypot(e.evt.clientX - start.x, e.evt.clientY - start.y)
     if (moved > 4) return
     const pos = stageRef.current.getPointerPosition()
     if (!pos) return
     const w = screenToWorld(pos.x, pos.y, view)
+    if (slab) {
+      const hit = findShellAt(w.x, w.y, floor, pointIndex)
+      if (hit) onPickShell(hit)
+      return
+    }
+    if (toggling) {
+      const hit = openingAt(openings, w.x, w.y)
+      if (hit) onToggleOpening(hit.uid)
+      return
+    }
     // round to 0.1 in - nobody means 1234.5678 in, and it keeps edits readable
     const coordinate = Math.round((editAxis === 'X' ? w.x : w.y) * 10) / 10
     onPickLine({ axis: editAxis, coordinate, edit_type: editType })
@@ -202,7 +237,7 @@ export default function PlanCanvas({
       onMouseUp={handleMouseUp}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      style={{ cursor: panning ? 'grabbing' : editAxis ? (editAxis === 'X' ? 'col-resize' : 'row-resize') : 'crosshair', background: '#fbfbfd' }}
+      style={{ cursor: panning ? 'grabbing' : editAxis ? (editAxis === 'X' ? 'col-resize' : 'row-resize') : onPickShell ? 'pointer' : 'crosshair', background: '#fbfbfd' }}
     >
       {/* Layer 1 - the bounding box of the parsed floor. Drawn first so it
           sits behind everything. It is a sanity check as much as a decoration:
@@ -216,20 +251,25 @@ export default function PlanCanvas({
       </Layer>
 
       {/* Layer 2 - coarse slab shells. */}
-      {layers.shells && (
+      {(layers.shells || layers.openings) && (
         <Layer listening={false}>
-          {shellPolys.map(({ shell, pts }) => (
+          {layers.shells && shellPolys.map(({ shell, pts }) => (
             <Line
               key={shell.uid}
               points={pts}
               closed
-              fill={hovered && hovered.uid === shell.uid ? COLOR.shellHover : COLOR.shellFill}
+              fill={hovered && hovered.uid === shell.uid ? COLOR.shellHover : offShells.has(shell.uid) ? COLOR.shellOff : COLOR.shellFill}
               stroke={COLOR.shellStroke}
+              dash={offShells.has(shell.uid) ? [4, 4] : undefined}
               strokeWidth={0.8}
               // strokeScaleEnabled is irrelevant here because we transform the
               // points ourselves rather than scaling the layer - line widths
               // are already in true pixels and stay constant at any zoom.
             />
+          ))}
+          {/* ticked openings are holes in the slab: white, under the mesh */}
+          {layers.openings && openingPolys.filter((o) => o.on).map((o) => (
+            <Line key={`o${o.uid}`} points={o.pts} closed fill="#fff" />
           ))}
         </Layer>
       )}
@@ -249,6 +289,11 @@ export default function PlanCanvas({
       {/* Layer 3 - wall and beam segments: the forced lines the mesh must
           lay an edge along. */}
       <Layer listening={false}>
+        {/* opening outlines: above the mesh, under the walls */}
+        {layers.openings && openingPolys.map((o) => (
+          <Line key={`o${o.uid}`} points={o.pts} closed dash={o.on ? [6, 3] : [3, 3]}
+                stroke={o.on ? COLOR.openingOn : COLOR.openingOff} strokeWidth={o.on ? 1.4 : 0.8} />
+        ))}
         {segLines.map(({ seg, pts }) => {
           const show = seg.kind === 'WALL' ? layers.walls : layers.beams
           if (!show) return null
@@ -263,6 +308,16 @@ export default function PlanCanvas({
           )
         })}
       </Layer>
+
+      {/* Layer 3b - columns that are left out: shown, never dropped silently. */}
+      {layers.leftout && leftDots.length > 0 && (
+        <Layer listening={false}>
+          {leftDots.map(({ col, x, y }, k) => (
+            <Circle key={k} x={x} y={y} radius={col.recorder ? 3 : 4.5}
+                    stroke={col.recorder ? COLOR.recorder : COLOR.leftOut} strokeWidth={1.6} />
+          ))}
+        </Layer>
+      )}
 
       {/* Layer 4 - column plan points: forced nodes. Drawn last so they are
           never hidden by a slab fill. */}

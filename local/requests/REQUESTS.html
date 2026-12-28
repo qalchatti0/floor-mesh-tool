@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>floor mesh local tool requests</title><style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--mut:#5c6675;--line:#d9dee6;--green:#1b7a3a;--greenbg:#e3f4e8;
+--amber:#8a5a00;--amberbg:#fff1cc;--blue:#1c5fb8;--bluebg:#e1ecfb;--grey:#4a5360;--greybg:#e9ecf0;--red:#b3261e;--redbg:#fde4e2}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 "Segoe UI",Arial,sans-serif}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:var(--mut);margin-bottom:12px}
+.counts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.cnt{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 12px}
+.cnt b{font-size:16px;display:block}
+.bar{height:14px;background:var(--greybg);border:1px solid var(--line);border-radius:7px;overflow:hidden;margin:6px 0 2px}
+.bar i{display:block;height:100%;background:var(--green)}
+.tools{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:10px;margin:12px 0}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0}
+.row .lab{width:64px;color:var(--mut);font-weight:600}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:2px 10px;font:inherit;cursor:pointer}
+.chip[aria-pressed=true]{background:var(--ink);color:#fff;border-color:var(--ink)}
+input[type=search]{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:5px;width:320px;max-width:100%}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line)}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+thead th{background:var(--greybg);position:static}
+tr.area th{position:sticky;top:0;background:#dfe6f0;z-index:2;font-size:13px;border-top:1px solid var(--line)}
+td.ask{min-width:320px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{color:var(--mut);font-size:12px;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.badge{display:inline-block;border-radius:4px;padding:1px 7px;font-weight:600;white-space:nowrap;border:1px solid transparent}
+.m-opus{background:#efe5fb;color:#5a2a9a;border-color:#d5c0f0}
+.m-sonnet{background:#e0f3f6;color:#0b5d6b;border-color:#b5e0e6}
+.s-open{background:var(--greybg);color:var(--grey);border-color:var(--line)}
+.s-question{background:var(--amberbg);color:var(--amber);border-color:#ecd08a}
+.s-in-progress{background:var(--bluebg);color:var(--blue);border-color:#b3cdf0}
+.s-closed{background:var(--greenbg);color:var(--green);border-color:#a9d8b7}
+.s-dropped{background:var(--greybg);color:var(--mut);text-decoration:line-through}
+tr.dropped td.ask,tr.dropped td.id{text-decoration:line-through;color:var(--mut)}
+.g-pass{color:var(--green);font-weight:600}.g-fail{color:var(--red);font-weight:600}.g-none{color:var(--mut)}
+.why{color:var(--red);font-size:12px;margin-top:2px;overflow-wrap:anywhere}
+td.nw{white-space:nowrap}
+tr.hide{display:none}
+.empty{padding:12px;color:var(--mut)}
+@media print{body{background:#fff}.tools{display:none}tr.hide{display:table-row !important}tr.area{display:table-row !important}
+tr.area th{position:static}.wrap{max-width:none;padding:0}tr{break-inside:avoid}}
+</style></head><body><div class="wrap">
+<h1>floor mesh local tool requests</h1>
+<div class="sub">Tool floor mesh local tool - generated 2026-12-25 from REQUESTS.json by request_list.py - 17 requests, none are ever deleted.</div>
+<div class="counts">
+<div class="cnt"><b>0</b>open</div>
+<div class="cnt"><b>0</b>question</div>
+<div class="cnt"><b>0</b>in-progress</div>
+<div class="cnt"><b>17</b>closed</div>
+<div class="cnt"><b>0</b>dropped</div>
+<div class="cnt"><b>0 / 0</b>to do: opus / sonnet</div></div>
+<div><b>17 of 17 closed (100%)</b><span class="note"> (dropped items are left out of the total)</span></div>
+<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i style="width:100.0%"></i></div>
+<div class="tools">
+<div class="row"><span class="lab">Status</span><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="open">open (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="question">question (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="in-progress">in-progress (0)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="closed">closed (17)</button><button type="button" class="chip" aria-pressed="false" data-g="status" data-v="dropped">dropped (0)</button></div>
+<div class="row"><span class="lab">Area</span><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="server">server (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="page">page (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="parsers">parsers (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="columns">columns (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="settings">settings (3)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="project">project (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="proof">proof (1)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="edits">edits (7)</button><button type="button" class="chip" aria-pressed="false" data-g="area" data-v="mesh">mesh (1)</button></div>
+<div class="row"><span class="lab">Model</span><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="opus">opus (0)</button><button type="button" class="chip" aria-pressed="false" data-g="model" data-v="sonnet">sonnet (17)</button></div>
+<div class="row"><span class="lab">Search</span><input type="search" id="q" placeholder="id, words, guard..." aria-label="Search requests"><span id="shown" class="note"></span></div></div>
+<table><thead><tr><th>ID</th><th>Date</th><th>Area</th><th>Request</th><th>Model</th><th>Status</th><th>Guard</th><th>Closed</th><th>Reviewed</th></tr></thead><tbody>
+<tr class="area" data-area="server"><th colspan="9">server (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="server" data-model="sonnet" data-text="rq001 2026-12-25 server local server in python on 127.0.0.1, one .bat start file; no login, no database, no node; a project is a folder   fb003 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ001</b></td>
+<td class="nw">2026-12-25</td><td>server</td>
+<td class="ask">Local server in Python on 127.0.0.1, one .bat start file; no login, no database, no Node; a project is a folder</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB003<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ001" aria-label="Reviewed RQ001"></td></tr>
+<tr class="area" data-area="page"><th colspan="9">page (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="page" data-model="sonnet" data-text="rq002 2026-12-25 page everything the web app does, in the kit look and keys; leave out the ai explanation   test:tests/test_ui.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ002</b></td>
+<td class="nw">2026-12-25</td><td>page</td>
+<td class="ask">Everything the web app does, in the kit look and keys; leave out the AI explanation</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_ui.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ002" aria-label="Reviewed RQ002"></td></tr>
+<tr class="area" data-area="parsers"><th colspan="9">parsers (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="parsers" data-model="sonnet" data-text="rq003 2026-12-25 parsers port the parsers and the export from backend/src with their tests, same results   test:tests/test_parser.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ003</b></td>
+<td class="nw">2026-12-25</td><td>parsers</td>
+<td class="ask">Port the parsers and the export from backend/src with their tests, same results</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_parser.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ003" aria-label="Reviewed RQ003"></td></tr>
+<tr class="area" data-area="columns"><th colspan="9">columns (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="columns" data-model="sonnet" data-text="rq004 2026-12-25 columns list driftrecorder / dummy columns before a run, advise removing, tick box each, never silently   fb001 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ004</b></td>
+<td class="nw">2026-12-25</td><td>columns</td>
+<td class="ask">List DriftRecorder / Dummy columns before a run, advise removing, tick box each, never silently</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB001<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ004" aria-label="Reviewed RQ004"></td></tr>
+<tr class="area" data-area="settings"><th colspan="9">settings (3)</th></tr>
+<tr class="item closed" data-status="closed" data-area="settings" data-model="sonnet" data-text="rq005 2026-12-25 settings slab types not meshed and slab edge tolerance; send only when the engine knows them   fb002 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ005</b></td>
+<td class="nw">2026-12-25</td><td>settings</td>
+<td class="ask">Slab types not meshed and slab edge tolerance; send only when the engine knows them</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB002<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ005" aria-label="Reviewed RQ005"></td></tr>
+<tr class="item closed" data-status="closed" data-area="settings" data-model="sonnet" data-text="rq015 2026-12-25 settings almost never mesh a dummy slab; remove it from the floor plan before meshing   fb006 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ015</b></td>
+<td class="nw">2026-12-25</td><td>settings</td>
+<td class="ask">Almost never mesh a dummy slab; remove it from the floor plan before meshing</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB006<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ015" aria-label="Reviewed RQ015"></td></tr>
+<tr class="item closed" data-status="closed" data-area="settings" data-model="sonnet" data-text="rq017 2026-12-25 settings columns standing only on a dummy slab are left out of the mesh too   fb008 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ017</b></td>
+<td class="nw">2026-12-25</td><td>settings</td>
+<td class="ask">Columns standing only on a dummy slab are left out of the mesh too</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB008<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ017" aria-label="Reviewed RQ017"></td></tr>
+<tr class="area" data-area="project"><th colspan="9">project (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="project" data-model="sonnet" data-text="rq006 2026-12-25 project an earlier or edited run is never written over by a new run   fb004 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ006</b></td>
+<td class="nw">2026-12-25</td><td>project</td>
+<td class="ask">An earlier or edited run is never written over by a new run</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB004<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ006" aria-label="Reviewed RQ006"></td></tr>
+<tr class="area" data-area="proof"><th colspan="9">proof (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="proof" data-model="sonnet" data-text="rq007 2026-12-25 proof same mesh as mesh-service, node for node, on every floor in fixtures/  26 floors same, none different (fixed density); 3 small floors same with the density search test:tests/proof.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ007</b></td>
+<td class="nw">2026-12-25</td><td>proof</td>
+<td class="ask">Same mesh as mesh-service, node for node, on every floor in fixtures/<div class="note"><b>Answer:</b> 26 floors same, none different (fixed density); 3 small floors same with the density search</div></td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/proof.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ007" aria-label="Reviewed RQ007"></td></tr>
+<tr class="area" data-area="edits"><th colspan="9">edits (7)</th></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq008 2026-12-25 edits align a row of nodes (pick by node, window or whole floor; three target lines; preview)   test:tests/test_edits.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ008</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Align a row of nodes (pick by node, window or whole floor; three target lines; preview)</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edits.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ008" aria-label="Reviewed RQ008"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq009 2026-12-25 edits split an element, two ways  runs through: built. stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line. test:tests/test_edits.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ009</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Split an element, two ways<div class="note"><b>Answer:</b> Runs through: built. Stops in the next element: only beside a slab edge or opening; inside the slab 4-sided elements cannot end one line.</div></td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edits.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ009" aria-label="Reviewed RQ009"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq010 2026-12-25 edits merge elements, two ways  whole line: built. only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg. test:tests/test_edits.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ010</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Merge elements, two ways<div class="note"><b>Answer:</b> Whole line: built. Only the picked: refused where the elements behind cannot be re-shaped without bending a line over 45 deg.</div></td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edits.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ010" aria-label="Reviewed RQ010"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq011 2026-12-25 edits edits follow the mesh rules, refused with the reason; lowest engine price   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ011</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Edits follow the mesh rules, refused with the reason; lowest engine price</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ011" aria-label="Reviewed RQ011"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq012 2026-12-25 edits say what changed after each edit   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ012</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Say what changed after each edit</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ012" aria-label="Reviewed RQ012"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq013 2026-12-25 edits undo and redo per edit; edited mesh saved as its own version   test:tests/test_edit_service.py 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ013</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Undo and redo per edit; edited mesh saved as its own version</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>test:tests/test_edit_service.py<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ013" aria-label="Reviewed RQ013"></td></tr>
+<tr class="item closed" data-status="closed" data-area="edits" data-model="sonnet" data-text="rq014 2026-12-25 edits skip rows that break a rule but move the rest   fb005 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ014</b></td>
+<td class="nw">2026-12-25</td><td>edits</td>
+<td class="ask">Skip rows that break a rule but move the rest</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB005<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ014" aria-label="Reviewed RQ014"></td></tr>
+<tr class="area" data-area="mesh"><th colspan="9">mesh (1)</th></tr>
+<tr class="item closed" data-status="closed" data-area="mesh" data-model="sonnet" data-text="rq016 2026-12-25 mesh 4-node elements only, throughout the tool. strict rule   fb007 2026-12-25  sonnet closed">
+<td class="id nw"><b>RQ016</b></td>
+<td class="nw">2026-12-25</td><td>mesh</td>
+<td class="ask">4-node elements only, throughout the tool. Strict rule</td>
+<td><span class="badge m-sonnet">sonnet</span></td>
+<td><span class="badge s-closed">✓ closed</span></td>
+<td>FB007<div><span class="g-pass">✓ PASS</span></div></td>
+<td>2026-12-25</td>
+<td class="nw"><input type="checkbox" class="rv" data-id="RQ016" aria-label="Reviewed RQ016"></td></tr>
+</tbody></table>
+<script>
+(function(){
+var sel={status:{},area:{},model:{}};
+var rows=[].slice.call(document.querySelectorAll('tr.item'));
+var heads=[].slice.call(document.querySelectorAll('tr.area'));
+var q=document.getElementById('q');
+function any(o){for(var k in o){if(o[k])return true}return false}
+function apply(){
+  var t=(q.value||'').toLowerCase(),shown=0;
+  rows.forEach(function(r){
+    var ok=true;
+    ['status','area','model'].forEach(function(g){if(any(sel[g])&&!sel[g][r.getAttribute('data-'+g)])ok=false});
+    if(t&&r.getAttribute('data-text').indexOf(t)<0)ok=false;
+    r.classList.toggle('hide',!ok);if(ok)shown++;
+  });
+  heads.forEach(function(h){
+    var a=h.getAttribute('data-area'),vis=rows.some(function(r){return r.getAttribute('data-area')===a&&!r.classList.contains('hide')});
+    h.classList.toggle('hide',!vis);
+  });
+  document.getElementById('shown').textContent=shown+' of '+rows.length+' shown';
+}
+[].forEach.call(document.querySelectorAll('button.chip'),function(b){
+  b.addEventListener('click',function(){
+    var g=b.getAttribute('data-g'),v=b.getAttribute('data-v');
+    sel[g][v]=!sel[g][v];b.setAttribute('aria-pressed',sel[g][v]?'true':'false');apply();
+  });
+});
+q.addEventListener('input',apply);apply();
+})();
+</script>
+<script>(function(){var K='rqreviewed:'+location.pathname,m={};try{m=JSON.parse(localStorage.getItem(K)||'{}')}catch(e){}document.querySelectorAll('input.rv').forEach(function(c){c.checked=!!m[c.dataset.id];c.addEventListener('change',function(){m[c.dataset.id]=c.checked;try{localStorage.setItem(K,JSON.stringify(m))}catch(e){}});});})();</script>
+</div></body></html>

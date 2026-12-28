@@ -69,7 +69,7 @@ if not exist mesh-service\.venv\Scripts\python.exe (
   %PY% -m venv mesh-service\.venv || (echo Could not create the Python environment & pause & exit /b 1)
 )
 mesh-service\.venv\Scripts\python.exe -m pip install --upgrade pip >nul
-mesh-service\.venv\Scripts\python.exe -m pip install -r mesh-service\requirements.txt || (echo pip install FAILED & pause & exit /b 1)
+mesh-service\.venv\Scripts\python.exe -m pip install -r mesh-service\requirements-dev.txt || (echo pip install FAILED & pause & exit /b 1)
 
 REM ---- 5. database ---------------------------------------------------------
 echo.

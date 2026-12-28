@@ -14,10 +14,10 @@ export async function insertFloor(client, projectId, floor, storyOrder) {
   const b = floor.bbox
   const { rows: [f] } = await client.query(
     `INSERT INTO floors (project_id, story_label, story_elev_z, story_order, source_filename, source_sha256,
-                         parse_engine_version, schema_version, bbox_x_min, bbox_x_max, bbox_y_min, bbox_y_max)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+                         parse_engine_version, schema_version, bbox_x_min, bbox_x_max, bbox_y_min, bbox_y_max, unshaped_openings)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
     [projectId, floor.story_label, floor.story_elev_z, storyOrder, floor.source_filename, floor.source_sha256,
-      floor.parse_engine_version, floor.schema_version, b.x_min, b.x_max, b.y_min, b.y_max])
+      floor.parse_engine_version, floor.schema_version, b.x_min, b.x_max, b.y_min, b.y_max, floor.unshaped_openings ?? null])
   const floorId = f.id
 
   // points -> map etabs uid to new row id (needed for the vertex FKs)
@@ -102,6 +102,13 @@ export async function assertFloorOwner(db, userId, floorId) {
   if (!rows[0]) throw new ExpressError('floor not found', 404)
 }
 
+// Which project a floor belongs to (level mapping only works between floors of one project).
+export async function getFloorProjectId(db, floorId) {
+  const { rows } = await db.query('SELECT project_id FROM floors WHERE id = $1', [floorId])
+  if (!rows[0]) throw new ExpressError('floor not found', 404)
+  return Number(rows[0].project_id)
+}
+
 export async function listFloors(db, projectId) {
   const { rows } = await db.query(
     `SELECT f.id, f.story_label, f.story_elev_z, f.source_filename, f.uploaded_at,
@@ -150,6 +157,7 @@ export async function getFloorJson(db, floorId) {
     story_label: f.story_label,
     story_elev_z: f.story_elev_z,
     st_col: null,
+    unshaped_openings: f.unshaped_openings,
     bbox: { x_min: f.bbox_x_min, x_max: f.bbox_x_max, y_min: f.bbox_y_min, y_max: f.bbox_y_max },
     points: points.map((p) => ({ uid: p.etabs_uid, label: p.label, x: p.x, y: p.y, z: p.z })),
     shells: shells.map((s) => ({

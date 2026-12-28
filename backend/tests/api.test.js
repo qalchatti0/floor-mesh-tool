@@ -122,6 +122,15 @@ describe('projects, upload, runs', () => {
     expect(ex.body.provider).toBe('none')         // no key in tests -> graceful fallback, not an error
 
     expect((await other.get(`/api/mesh-runs/${runId}`)).status).toBe(404)
+
+    // opening growth (grid-bend-1.6): 0-20 % passes through to the engine, anything else is refused
+    const g = await owner.post(`/api/floors/${floorId}/mesh-runs`).send({ params: { target_size: 400, snap_tol: 150, opening_growth: 10 } })
+    expect(g.status).toBe(201)
+    expect(g.body.run.params.opening_growth).toBe(10)
+    for (const bad of [-1, 20.5, 'abc']) {
+      const r = await owner.post(`/api/floors/${floorId}/mesh-runs`).send({ params: { opening_growth: bad } })
+      expect(r.status).toBe(400)
+    }
   })
 
   ;(hasGravity ? test : test.skip)('deleting the floor removes its runs (cascade)', async () => {
