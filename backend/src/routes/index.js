@@ -26,6 +26,7 @@
 //   GET    /api/mesh-runs/compare?a=&b=
 //   GET    /api/mesh-runs/:runId         DELETE same URL
 //   GET    /api/mesh-runs/:runId/export.xlsx
+//   GET    /api/mesh-runs/:runId/export.etabs.json   csi-model/1 file, or 409 with the reasons
 //   POST   /api/mesh-runs/:runId/explain
 // ---------------------------------------------------------------------------
 import { Router } from 'express'
@@ -102,6 +103,7 @@ export function buildRouter({ db, meshClient }) {
   r.get('/mesh-runs/:runId', a(runs.show))
   r.delete('/mesh-runs/:runId', a(runs.destroy))
   r.get('/mesh-runs/:runId/export.xlsx', a(runs.exportXlsx))
+  r.get('/mesh-runs/:runId/export.etabs.json', a(runs.exportModel))
   r.post('/mesh-runs/:runId/explain', a(runs.explain))
   return r
 }

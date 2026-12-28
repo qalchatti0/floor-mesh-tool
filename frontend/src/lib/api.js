@@ -83,4 +83,5 @@ export const api = {
   compare: (a, b) => request(`/mesh-runs/compare?a=${a}&b=${b}`),
   explain: (id) => request(`/mesh-runs/${id}/explain`, { method: 'POST' }),
   exportUrl: (id) => `/api/mesh-runs/${id}/export.xlsx`,
+  etabsModel: (id) => request(`/mesh-runs/${id}/export.etabs.json`),
 }

@@ -1,0 +1,317 @@
+[
+ {
+  "sheet": "Point Object Connectivity",
+  "header_bold": true,
+  "rows": [
+   [
+    "TABLE:  Point Object Connectivity"
+   ],
+   [
+    "UniqueName",
+    "Is Auto Point",
+    "Story",
+    "PointBay",
+    "IsSpecial",
+    "X",
+    "Y",
+    "Z"
+   ],
+   [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "in",
+    "in",
+    "in"
+   ],
+   [
+    "FM9-P3",
+    "No",
+    "L02",
+    "MP3",
+    "No",
+    240,
+    0,
+    100
+   ],
+   [
+    "FM9-P4",
+    "No",
+    "L02",
+    "MP4",
+    "No",
+    0,
+    120,
+    100
+   ],
+   [
+    "FM9-P5",
+    "No",
+    "L02",
+    "MP5",
+    "No",
+    120,
+    120,
+    100
+   ],
+   [
+    "FM9-P6",
+    "No",
+    "L02",
+    "MP6",
+    "No",
+    240,
+    120,
+    100
+   ]
+  ]
+ },
+ {
+  "sheet": "Floor Object Connectivity",
+  "header_bold": true,
+  "rows": [
+   [
+    "TABLE:  Floor Object Connectivity"
+   ],
+   [
+    "Unique Name",
+    "Story",
+    "FloorBay",
+    "UniquePt1",
+    "UniquePt2",
+    "UniquePt3",
+    "UniquePt4",
+    "Perimeter",
+    "Area",
+    "Order"
+   ],
+   [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "in",
+    "in²",
+    ""
+   ],
+   [
+    "FM9-F1",
+    "L02",
+    "MF1",
+    "77",
+    "far",
+    "FM9-P5",
+    "FM9-P4",
+    480,
+    14400,
+    1
+   ],
+   [
+    "FM9-F2",
+    "L02",
+    "MF2",
+    "far",
+    "FM9-P3",
+    "FM9-P6",
+    "FM9-P5",
+    480,
+    14400,
+    1
+   ]
+  ]
+ },
+ {
+  "sheet": "Area Assignments - Section Prop",
+  "header_bold": true,
+  "rows": [
+   [
+    "TABLE:  Area Assignments - Section Properties"
+   ],
+   [
+    "Story",
+    "Label",
+    "UniqueName",
+    "Section Property",
+    "Property Type"
+   ],
+   [
+    "",
+    "",
+    "",
+    "",
+    ""
+   ],
+   [
+    "L02",
+    "MF1",
+    "FM9-F1",
+    "SLAB8",
+    "Slab"
+   ],
+   [
+    "L02",
+    "MF2",
+    "FM9-F2",
+    "SLAB10",
+    "Slab"
+   ]
+  ]
+ },
+ {
+  "sheet": "Area Assignments - Summary",
+  "header_bold": true,
+  "rows": [
+   [
+    "TABLE:  Area Assignments - Summary"
+   ],
+   [
+    "Story",
+    "Label",
+    "UniqueName",
+    "Section Property",
+    "Property Type",
+    "Diaphragm",
+    "Pier"
+   ],
+   [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ],
+   [
+    "L02",
+    "MF1",
+    "FM9-F1",
+    "SLAB8",
+    "Slab",
+    "D1"
+   ],
+   [
+    "L02",
+    "MF2",
+    "FM9-F2",
+    "SLAB10",
+    "Slab"
+   ]
+  ]
+ },
+ {
+  "sheet": "Area Load Assignments - Uniform",
+  "header_bold": true,
+  "rows": [
+   [
+    "TABLE:  Area Load Assignments - Uniform"
+   ],
+   [
+    "Story",
+    "Label",
+    "UniqueName",
+    "Load Pattern",
+    "Direction",
+    "Load"
+   ],
+   [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "kip/in²"
+   ],
+   [
+    "L02",
+    "MF1",
+    "FM9-F1",
+    "LIVE",
+    "Gravity",
+    0.0003
+   ],
+   [
+    "L02",
+    "MF1",
+    "FM9-F1",
+    "SDL",
+    "Gravity",
+    0.0002
+   ],
+   [
+    "L02",
+    "MF2",
+    "FM9-F2",
+    "LIVE",
+    "Gravity",
+    0.0007
+   ]
+  ]
+ },
+ {
+  "sheet": "README",
+  "header_bold": false,
+  "rows": [
+   [
+    "Floor Mesh Tool export"
+   ],
+   [
+    "Story",
+    "L02"
+   ],
+   [
+    "Mesh run",
+    9
+   ],
+   [
+    "Engine",
+    "x"
+   ],
+   [
+    "Elements",
+    2
+   ],
+   [
+    "Existing joints reused",
+    2
+   ],
+   [
+    "New joints",
+    4
+   ],
+   [
+    "Import into",
+    "the Gravity model this level came from: sample.accdb. Not into the P3D model, whose joint names differ."
+   ],
+   [
+    "Columns",
+    "2 columns of the P3D model p3d.accdb"
+   ],
+   [
+    "Openings cut out",
+    "O1 (1 from model.$et)"
+   ],
+   [
+    "CHECK",
+    "Openings only partly open in this mesh: O1"
+   ],
+   [
+    "CHECK",
+    "Openings that stayed solid: O2. The reasons are in the run's warnings."
+   ],
+   [
+    "CHECK",
+    "1 of these columns do not stand on a joint of the Gravity model: the slab gets a new joint there and is not connected to a Gravity column."
+   ],
+   [
+    "Before importing",
+    "delete the coarse floor objects of this story from the ETABS model; the refined quads replace them."
+   ]
+  ]
+ }
+]
