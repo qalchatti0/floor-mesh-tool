@@ -1,0 +1,119 @@
+[
+ {
+  "file": "floor_base.json",
+  "story_label": "Base",
+  "shells": 615,
+  "columns": 0,
+  "segments": 0,
+  "rejections": 0,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l06_t3.json",
+  "story_label": "L06 (T3)",
+  "shells": 64,
+  "columns": 25,
+  "segments": 25,
+  "rejections": 88,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l05_t1t2.json",
+  "story_label": "L05 (T1T2)",
+  "shells": 81,
+  "columns": 38,
+  "segments": 59,
+  "rejections": 64,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l05_t3.json",
+  "story_label": "L05 (T3)",
+  "shells": 47,
+  "columns": 19,
+  "segments": 25,
+  "rejections": 92,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l04.json",
+  "story_label": "L04",
+  "shells": 212,
+  "columns": 79,
+  "segments": 87,
+  "rejections": 32,
+  "warnings": 1
+ },
+ {
+  "file": "floor_l03.json",
+  "story_label": "L03",
+  "shells": 152,
+  "columns": 71,
+  "segments": 70,
+  "rejections": 56,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l02.json",
+  "story_label": "L02",
+  "shells": 196,
+  "columns": 90,
+  "segments": 87,
+  "rejections": 37,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l01.json",
+  "story_label": "L01",
+  "shells": 183,
+  "columns": 81,
+  "segments": 87,
+  "rejections": 44,
+  "warnings": 0
+ },
+ {
+  "file": "floor_l00.json",
+  "story_label": "L00",
+  "shells": 234,
+  "columns": 115,
+  "segments": 122,
+  "rejections": 51,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p01.json",
+  "story_label": "P01",
+  "shells": 261,
+  "columns": 136,
+  "segments": 146,
+  "rejections": 59,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p02.json",
+  "story_label": "P02",
+  "shells": 295,
+  "columns": 139,
+  "segments": 151,
+  "rejections": 42,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p03.json",
+  "story_label": "P03",
+  "shells": 295,
+  "columns": 139,
+  "segments": 151,
+  "rejections": 42,
+  "warnings": 0
+ },
+ {
+  "file": "floor_p04.json",
+  "story_label": "P04",
+  "shells": 295,
+  "columns": 139,
+  "segments": 150,
+  "rejections": 41,
+  "warnings": 0
+ }
+]

@@ -9,6 +9,9 @@ Built as a Springboard Software Engineering capstone, on a real high-rise model
 (project 218243). On that building's podium and tower floors it replaces a meshing job
 that is otherwise done by hand.
 
+**Live app:** https://fmt-app.onrender.com (free hosting: the first load takes about a minute, and the first mesh run may need a retry while the mesh service wakes).
+**Local tool:** it moved to a repository of its own on 2026-12-27; the last version here is commit e7bda59.
+
 ![meshed floor](docs/floor_p03_meshed.png)
 
 ## What it does
@@ -24,6 +27,8 @@ that is otherwise done by hand.
 5. **Edit** by adding or removing a full-span grid line, **re-run**, and **compare** runs.
 6. **Export** an `.xlsx` of ETABS tables (points, floor objects, section and load
    assignments) — existing joints keep their ETABS names.
+   It can also export a `csi-model/1` JSON of the floor for a CSI bridge to write into a copy of the model,
+   and lists why when a run is not fit for that. Not tested in ETABS.
 7. Optional: ask an AI model to **explain** a run's warnings in plain English.
 
 ## Architecture
